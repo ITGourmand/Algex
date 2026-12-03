@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------------------------------------------------
+  # The whole test suite (conformance table, ECMAScript corpus, algebra, brute-force differential, explanations,
+  # generation, catastrophic-backtracking guards), with the optimized build and under ASan + UBSan.
+  linux:
+    name: Linux tests (${{ matrix.flavor }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [optimized, sanitizers]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-toolchain
+      - name: make test
+        env:
+          SANITIZE: ${{ matrix.flavor == 'sanitizers' && '1' || '' }}
+        run: make -j"$(nproc)" test CC=g++-14 SANITIZE="$SANITIZE"
+      - name: The command line tool works
+        if: matrix.flavor == 'optimized'
+        run: |
+          make -j"$(nproc)" linux CC=g++-14
+          algex=.build/linux/bin/algex
+          "$algex" --version
+          "$algex" 'a{n}b{m}a{p}' --where 'p == n + m' --explain aaabbbaaaaaa
+          printf 'a,b,c\nd,e,f\ng,h\n' > columns.txt
+          test "$("$algex" -x '((\w+),){c}\w+' -c columns.txt)" = 3
+          test "$("$algex" -x '(\w+,){2}\w+' -c columns.txt)" = 2
+          "$algex" 'a{n}b{n}c{n}' -g 3
+
+  # The exact toolchain of flake.nix / flake.lock, the one of the development machine: native tests and the MinGW
+  # cross-compilation of the Windows executable.
+  nix:
+    name: Nix toolchain (flake.lock)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: make test
+        run: nix develop --command make -j"$(nproc)" test
+      - name: make windows (cross-compiled)
+        run: |
+          nix develop --command make -j"$(nproc)" windows
+          file .build/windows/bin/algex.exe
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Windows: native build with the current GCC of MSYS2 (UCRT64), then the whole test suite and the tool run on a real
+  # Windows.
+  windows:
+    name: Windows tests (MSYS2 UCRT64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: make
+          pacboy: gcc:p
+      - name: Build
+        run: make -j"$(nproc)" TARGET_OS=windows CC=g++ WINDRES=windres AR=ar all tests
+      - name: Tests
+        run: ./.build/windows/bin/AlgexTests.exe
+      - name: The command line tool works
+        run: |
+          set -euo pipefail
+          algex=./.build/windows/bin/algex.exe
+          "$algex" --version
+          "$algex" 'a{n}b{m}a{p}' --where 'p == n + m' --explain aaabbbaaaaaa
+          printf 'a,b,c\nd,e,f\ng,h\n' > columns.txt
+          test "$("$algex" -x '((\w+),){c}\w+' -c columns.txt | tr -d '\r')" = 3
+      - name: Only system DLLs are needed
+        run: |
+          objdump -p .build/windows/bin/algex.exe | grep "DLL Name"
+          if objdump -p .build/windows/bin/algex.exe | grep -qiE "DLL Name: (libstdc|libgcc|libwinpthread)"; then
+            echo "::error::algex.exe depends on a MinGW runtime DLL"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: algex-windows-exe
+          path: .build/windows/bin/algex.exe
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------------------------------------------
+  lint:
+    name: Lint (actionlint, shellcheck)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck .github/scripts/*.sh
+      - name: actionlint
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color

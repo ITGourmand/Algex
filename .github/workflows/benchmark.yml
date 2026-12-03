@@ -1,0 +1,25 @@
+name: Benchmark
+
+# On demand: runs `make bench` (Algex against std::regex, catastrophic backtracking, algebraic patterns, generation)
+# and puts the table in the summary of the run. Shared runners are noisy: compare orders of magnitude, not percents.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: make bench
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-toolchain
+      - name: make bench
+        run: |
+          make -j"$(nproc)" bench CC=g++-14 | tee bench.txt
+          {
+            echo '```text'
+            grep -v -E '^(make|g\+\+|🔨|🔗)' bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

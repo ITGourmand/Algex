@@ -1,0 +1,138 @@
+#include "Algex/Pattern.hpp"
+
+#include "Algex/BacktrackingMachine.hpp"
+#include "Algex/CompiledPattern.hpp"
+
+namespace Algex {
+
+namespace {
+
+BacktrackingMachine& machineFor(const std::shared_ptr<const CompiledPattern>& compiled, MatchLimits limits)
+{
+    thread_local BacktrackingMachine machine;
+    machine.load(compiled, limits);
+    machine.setFailureRecording(false);
+    return machine;
+}
+
+Match matchFrom(std::string_view text, const BacktrackingMachine& machine, const std::shared_ptr<const CompiledPattern>& compiled)
+{
+    const VariableBindings& bindings = machine.variableBindings();
+    std::vector<VariableValue> variables;
+    for (VariableIndex variable = 0; variable < compiled->variables.size(); ++variable) {
+        if (!compiled->variables.isHidden(variable) && bindings.isBound(variable)) {
+            variables.push_back(VariableValue{compiled->variables.nameOf(variable), bindings.valueOf(variable)});
+        }
+    }
+    return Match(text, machine.captureSlots(), std::move(variables), compiled);
+}
+
+}
+
+Pattern::Pattern(std::shared_ptr<const CompiledPattern> compiledPattern)
+    : compiled(std::move(compiledPattern))
+{
+}
+
+std::expected<Pattern, CompileError> Pattern::compile(std::string_view patternText, std::string_view conditionText, PatternOptions options)
+{
+    auto compiledPattern = compilePattern(patternText, conditionText, options);
+    if (!compiledPattern) {
+        return std::unexpected(compiledPattern.error());
+    }
+    return Pattern(std::move(*compiledPattern));
+}
+
+bool Pattern::matchesWhole(std::string_view text, MatchLimits limits) const
+{
+    return machineFor(compiled, limits).matchWhole(text);
+}
+
+bool Pattern::containsMatch(std::string_view text, MatchLimits limits) const
+{
+    return machineFor(compiled, limits).searchFrom(text, 0);
+}
+
+std::optional<Match> Pattern::matchWhole(std::string_view text, MatchLimits limits) const
+{
+    BacktrackingMachine& machine = machineFor(compiled, limits);
+    if (!machine.matchWhole(text)) {
+        return std::nullopt;
+    }
+    return matchFrom(text, machine, compiled);
+}
+
+std::optional<Match> Pattern::findFirst(std::string_view text, std::size_t from, MatchLimits limits) const
+{
+    BacktrackingMachine& machine = machineFor(compiled, limits);
+    if (!machine.searchFrom(text, from)) {
+        return std::nullopt;
+    }
+    return matchFrom(text, machine, compiled);
+}
+
+std::vector<Match> Pattern::findAll(std::string_view text, MatchLimits limits) const
+{
+    BacktrackingMachine& machine = machineFor(compiled, limits);
+    std::vector<Match> matches;
+    std::size_t from = 0;
+    while (from <= text.size() && machine.searchFrom(text, from)) {
+        matches.push_back(matchFrom(text, machine, compiled));
+        from = machine.matchEnd() == machine.matchStart() ? machine.matchEnd() + 1 : machine.matchEnd();
+    }
+    return matches;
+}
+
+Explanation Pattern::explain(std::string_view text, MatchLimits limits) const
+{
+    BacktrackingMachine machine;
+    machine.load(compiled, limits);
+    machine.setFailureRecording(true);
+    if (machine.matchWhole(text)) {
+        return Explanation::ofSuccess(text, matchFrom(text, machine, compiled));
+    }
+    return Explanation::ofFailure(text, *compiled, machine.failureReport());
+}
+
+std::vector<std::string> Pattern::generateExamples(GenerationOptions options) const
+{
+    return ExampleGenerator(compiled, options).generateExamples();
+}
+
+std::vector<std::string> Pattern::generateCounterExamples(GenerationOptions options) const
+{
+    return ExampleGenerator(compiled, options).generateCounterExamples();
+}
+
+std::string_view Pattern::patternText() const
+{
+    return compiled->patternText;
+}
+
+std::string_view Pattern::conditionText() const
+{
+    return compiled->conditionText;
+}
+
+std::vector<std::string> Pattern::variableNames() const
+{
+    std::vector<std::string> names;
+    for (VariableIndex variable = 0; variable < compiled->variables.size(); ++variable) {
+        if (!compiled->variables.isHidden(variable)) {
+            names.push_back(compiled->variables.nameOf(variable));
+        }
+    }
+    return names;
+}
+
+std::size_t Pattern::captureGroupCount() const
+{
+    return compiled->syntax.captureGroupCount;
+}
+
+std::string Pattern::disassemble() const
+{
+    return Algex::disassemble(compiled->program, compiled->variables, compiled->constraints);
+}
+
+}

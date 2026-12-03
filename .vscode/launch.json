@@ -1,0 +1,25 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug the tests (sanitizers)",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/.build/linux-sanitize/bin/AlgexTests",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "preLaunchTask": "Algex: tests with sanitizers"
+        },
+        {
+            "name": "Debug algex --explain",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/.build/linux/bin/algex",
+            "args": ["a{n}b{m}a{p}", "--where", "p == n + m", "--explain", "aaabbbaaaa"],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "preLaunchTask": "Algex: build linux"
+        }
+    ]
+}

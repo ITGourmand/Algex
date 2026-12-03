@@ -1,0 +1,16 @@
+name: Linux toolchain
+description: >
+  Makes sure g++-14 is available (GCC 14 is the first GCC with -std=gnu++26 and <print>). The ubuntu-24.04 runner
+  image ships it; the package is installed only when it is missing.
+
+runs:
+  using: composite
+  steps:
+    - name: g++-14
+      shell: bash
+      run: |
+        if ! command -v g++-14 > /dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y g++-14
+        fi
+        g++-14 --version | head -n 1

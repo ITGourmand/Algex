@@ -1,0 +1,39 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Algex: build linux",
+            "type": "shell",
+            "command": "make linux -j",
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Algex: build windows",
+            "type": "shell",
+            "command": "make windows -j",
+            "group": "build",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Algex: tests",
+            "type": "shell",
+            "command": "make test -j",
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Algex: tests with sanitizers",
+            "type": "shell",
+            "command": "make SANITIZE=1 test -j",
+            "group": "test",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Algex: benchmark",
+            "type": "shell",
+            "command": "make bench -j",
+            "problemMatcher": ["$gcc"]
+        }
+    ]
+}

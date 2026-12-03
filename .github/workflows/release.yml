@@ -1,0 +1,218 @@
+name: Release
+
+# Two ways to publish a release; nothing is published unless the whole test suite passes.
+#
+# 1. Let the workflow do everything: Actions > Release > Run workflow, then choose
+#      bump:       auto (from the commit messages), patch, minor, major, or none (publish VERSION as it is)
+#      prerelease: an optional suffix such as rc1
+#    It computes the version from VERSION, commits the new VERSION, tags, builds and publishes.
+#
+# 2. Or tag yourself, after updating VERSION (the tag must match it; a pre-release suffix is ignored):
+#      echo 0.2.0 > VERSION && git commit -am "chore: release 0.2.0" && git tag v0.2.0 && git push origin main v0.2.0
+#
+# "auto" follows Conventional Commits since the last tag: a breaking change ("feat!:", "BREAKING CHANGE:") gives a
+# major (a minor while the major is 0), a "feat:" a minor, anything else a patch. A version with a suffix (v0.2.0-rc1)
+# is published as a pre-release; "none" then publishes the same VERSION as final. The release notes group the commits
+# since the previous tag by type, and the archives come with SHA256 checksums.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of VERSION to increase
+        type: choice
+        options: [auto, patch, minor, major, none]
+        default: auto
+      prerelease:
+        description: Pre-release suffix such as rc1 (empty for a final release)
+        type: string
+        default: ""
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-toolchain
+      - run: make -j"$(nproc)" test CC=g++-14
+      - run: make -j"$(nproc)" test CC=g++-14 SANITIZE=1
+
+  version:
+    name: Version and tag
+    needs: tests
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve the tag (tag push) or bump VERSION and tag (manual run)
+        id: resolve
+        env:
+          BUMP: ${{ inputs.bump }}
+          SUFFIX: ${{ inputs.prerelease }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag="$GITHUB_REF_NAME"
+            version="${tag#v}"
+            if [ "${version%%-*}" != "$(cat VERSION)" ]; then
+              echo "::error::the tag $tag does not match VERSION ($(cat VERSION))"
+              exit 1
+            fi
+          else
+            if [ -n "$SUFFIX" ] && ! [[ $SUFFIX =~ ^[0-9A-Za-z.]+$ ]]; then
+              echo "::error::the pre-release suffix may only hold letters, digits and dots"
+              exit 1
+            fi
+            version=$(.github/scripts/next-version.sh "$(cat VERSION)" "$BUMP")
+            tag="v$version${SUFFIX:+-$SUFFIX}"
+            if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+              echo "::error::the tag $tag already exists"
+              exit 1
+            fi
+            if [ -n "$SUFFIX" ] && git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+              echo "::error::v$version is already released: a pre-release of it would come after the final version"
+              exit 1
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if [ "$version" != "$(cat VERSION)" ]; then
+              echo "$version" > VERSION
+              git commit -am "chore: release $version"
+              git push origin "HEAD:$GITHUB_REF_NAME"
+            fi
+            git tag -a "$tag" -m "Algex $tag"
+            git push origin "$tag"
+          fi
+          prerelease=false
+          if [[ $tag == *-* ]]; then prerelease=true; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Releasing **$tag** (pre-release: $prerelease)" >> "$GITHUB_STEP_SUMMARY"
+
+  # Fully static (glibc included): the binary runs on any x86-64 Linux, whatever its distribution.
+  build-linux:
+    name: Linux x86-64 (static)
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: ./.github/actions/linux-toolchain
+      - run: make -j"$(nproc)" linux CC=g++-14 LDFLAGS="-static -lpthread"
+      - name: The binary is static and works
+        run: |
+          file .build/linux/bin/algex
+          if ldd .build/linux/bin/algex > /dev/null 2>&1; then
+            echo "::error::algex is dynamically linked"
+            exit 1
+          fi
+          .build/linux/bin/algex 'a{n}b{n}c{n}' --explain aaabbbccc
+      - name: Package
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          archive=$(.github/scripts/package.sh linux "$TAG")
+          tar -tzf "$archive"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/algex-*.tar.gz
+          if-no-files-found: error
+
+  # Built natively with MSYS2 (UCRT64) and fully tested on Windows before packaging; only system DLLs are needed.
+  build-windows:
+    name: Windows x86-64
+    needs: version
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: make zip unzip
+          pacboy: gcc:p
+      - run: make -j"$(nproc)" TARGET_OS=windows CC=g++ WINDRES=windres AR=ar all tests
+      - run: ./.build/windows/bin/AlgexTests.exe
+      - name: Only system DLLs are needed
+        run: |
+          objdump -p .build/windows/bin/algex.exe | grep "DLL Name"
+          if objdump -p .build/windows/bin/algex.exe | grep -qiE "DLL Name: (libstdc|libgcc|libwinpthread)"; then
+            echo "::error::algex.exe depends on a MinGW runtime DLL"
+            exit 1
+          fi
+      - name: Package
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          archive=$(.github/scripts/package.sh windows "$TAG")
+          unzip -l "$archive"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/algex-*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: [version, build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Release notes
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          .github/scripts/release-notes.sh "$TAG" > notes.md
+          cat >> notes.md << 'NOTES'
+
+          ## What's in the archives
+
+          Each archive holds `bin/algex` (or `algex.exe`), the static library `lib/libAlgex.a` and its headers in
+          `include/Algex/`. The Linux binary is fully static and runs on any x86-64 Linux; the Windows one only needs the
+          system DLLs. Linking the library requires GCC 14 or later with `-std=gnu++26` (or `-std=c++26`).
+
+          ```sh
+          algex 'a{n}b{m}a{p}' --where 'p == n + m' -x words.txt
+          algex 'a{n}b{n}c{n}' --explain aaabbcc
+          ```
+          NOTES
+          cat notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: Algex ${{ needs.version.outputs.tag }}
+          body_path: notes.md
+          files: dist/*
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}

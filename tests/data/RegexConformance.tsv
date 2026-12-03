@@ -1,0 +1,133 @@
+# Format: pattern<TAB>text<TAB>expected result (NOMATCH or [match])<TAB>options
+# Options: i (ignore case), m (multiline), s (dot matches all), x (extended), W (whole text instead of a search)
+# \n, \t and \\ are interpreted in the text and the result, never in the pattern
+# Literals, classes and escapes
+abc	xxabcxx	[abc]
+abc	ab	NOMATCH
+a.c	abc	[abc]
+a.c	a\nc	NOMATCH
+a.c	a\nc	[a\nc]	s
+[abc]+	xxbcaz	[bca]
+[^abc]+	abcxyzab	[xyz]
+[a-c]+	zzabcdz	[abc]
+[a\-c]+	a-c-b	[a-c-]
+[]a]+	]a]b	[]a]]
+[^]a]	]ab	[b]
+[a-]+	x-a-	[-a-]
+\d+	ab123c	[123]
+\D+	12ab3	[ab]
+\w+	--hello_1--	[hello_1]
+\W+	ab--cd	[--]
+\s+	a \t b	[ \t ]
+\S+	  ab  	[ab]
+[[:digit:]]+	ab42	[42]
+[[:alpha:][:digit:]]+	--a1b2--	[a1b2]
+[[:upper:]]+	abCDe	[CD]
+[\d_]+	a1_2b	[1_2]
+\x41\x42	zAB	[AB]
+\.	a.b	[.]
+\\	a\\b	[\\]
+\{n\}	a{n}	[{n}]
+}	a}	[}]
+\t	a\tb	[\t]
+[\n]	a\nb	[\n]
+# Anchors
+^abc	abcabc	[abc]
+^abc	xabc	NOMATCH
+abc$	abcabc	[abc]
+abc$	abc\n	NOMATCH
+abc\Z	abc\n	[abc]
+abc\z	abc\n	NOMATCH
+^b	a\nb	NOMATCH
+^b	a\nb	[b]	m
+a$	a\nb	[a]	m
+\bfoo\b	a foo b	[foo]
+\bfoo\b	afoob	NOMATCH
+\Boo\B	afoob	[oo]
+\Afoo	foofoo	[foo]
+^$		[]
+# Alternatives
+cat|dog	hotdog	[dog]
+a|ab	ab	[a]
+ab|a	ab	[ab]
+(a|b)+	xxabbaz	[abba]
+(?:ab|cd)+	xabcdabz	[abcdab]
+a(b|c|d)e	acde ade	[ade]
+x(?:|a)y	xy	[xy]
+# Quantifiers
+a*	aaa	[aaa]
+a*	baaa	[]
+a+	baaa	[aaa]
+a?b	ab	[ab]
+a?b	b	[b]
+a{2}	aaaa	[aa]
+a{2,}	aaaaa	[aaaaa]
+a{2,3}	aaaaa	[aaa]
+a{,2}	aaa	[aa]
+x{0}y	xy	[y]
+a{ 2 , 3 }	aaaa	[aaa]
+a*?b	aaab	[aaab]
+a+?	aaa	[a]
+a??b	ab	[ab]
+a{2,4}?	aaaa	[aa]
+<.+>	<a><b>	[<a><b>]
+<.+?>	<a><b>	[<a>]
+a*+a	aaaa	NOMATCH
+a++b	aaab	[aaab]
+(?:ab)*+ab	ababab	NOMATCH
+(?:ab){2}	abababab	[abab]
+(ab){2,3}	abababab	[ababab]
+(a|bc){2}	abcx	[abc]
+(?:a|b)*c	ababc	[ababc]
+(a*)*b	aaab	[aaab]
+(a*)+b	b	[b]
+(a?){3}	aa	[aa]
+(?:a|)*b	aab	[aab]
+(?:|a)*	aa	[aa]
+(?:a|b)*?c	abc	[abc]
+(?:ab)+?	ababab	[ab]
+(\w+?)(\d*)	abc12	[a]
+# Groups and backreferences
+(\w+)@(\w+)	x foo@bar y	[foo@bar]
+(a)(b)?c\2?	ac	[ac]
+(\w)\1	abccd	[cc]
+(?<word>\w+) \k<word>	the the end	[the the]
+(?P<x>a)(?P=x)	baab	[aa]
+(?i)(ab)\1	abAB	[abAB]
+(a)|\1b	b	NOMATCH
+(a)\k<1>	aa	[aa]
+# Lookarounds and atomic groups
+foo(?=bar)	foobaz foobar	[foo]
+foo(?!bar)	foobar foobaz	[foo]
+(?<=\$)\d+	cost $42	[42]
+(?<!\$)\b\d+	$42 17	[17]
+(?<=ab|cd)x	cdx	[x]
+(?=.*\d)\w+	abc1	[abc1]
+^(?!.*bad).*$	all good	[all good]
+^(?!.*bad).*$	so bad	NOMATCH
+(?>a+)b	aaab	[aaab]
+(?>a|ab)c	abc	NOMATCH
+(?<=,)\w+	x,yz	[yz]
+\w+(?<!s)\b	cats dog	[dog]
+# Options
+(?i)hello	HeLLo	[HeLLo]
+(?i:a)b	Ab AB	[Ab]
+a(?i)b	aB	[aB]
+(?i)[a-c]+	xABCx	[ABC]
+(?i)[^a]	A1	[1]
+(?i)\x41	a	[a]
+(?x) a b # comment	ab	[ab]
+(?x) a\ b	a b	[a b]
+(?x)[ ]	a b	[ ]
+(?s).+	a\nb	[a\nb]
+.+	a\nb	[a]
+(?m)^\w+$	ab\ncd	[ab]
+(?#a comment)abc	abc	[abc]
+(?i-i)a	A	NOMATCH
+HELLO	hello	[hello]	i
+# Whole-text matching
+a{3}	aaaa	NOMATCH	W
+\d+	123	[123]	W
+(a|ab)(c|bcd)(d*)	abcd	[abcd]	W
+(?:a|b)*	abba	[abba]	W
+.*	a\nb	NOMATCH	W

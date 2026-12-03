@@ -1,0 +1,58 @@
+name: Differential fuzzing (V8)
+
+# Generates a fresh random corpus of regexes with the ECMAScript engine of Node (V8) and checks that Algex finds
+# exactly the same matches (the committed corpus of the tests is a fixed sample; this one changes every run).
+# A failure prints the seed and keeps the corpus as an artifact; to replay it locally:
+#
+#   node tests/tools/GenerateEcmaScriptCorpus.mjs --seed <seed> --count 30000 --depth <depth> > corpus.tsv
+#   ALGEX_ECMASCRIPT_CORPUS=corpus.tsv .build/linux/bin/AlgexTests Differential.ClassicRegex
+on:
+  push:
+    branches: [main]
+    paths: ["include/**", "tests/**"]
+  schedule:
+    - cron: "17 4 * * 1" # Mondays
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed of the corpus (empty for a random one)
+        required: false
+        default: ""
+      count:
+        description: Number of patterns per corpus (six texts each)
+        required: false
+        default: "30000"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: V8 corpus (nesting depth ${{ matrix.depth }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        depth: [2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-toolchain
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: make -j"$(nproc)" tests CC=g++-14 TARGET_OS=linux
+      - name: Compare Algex with V8
+        env:
+          SEED: ${{ inputs.seed }}
+          COUNT: ${{ inputs.count || '30000' }}
+          DEPTH: ${{ matrix.depth }}
+        run: |
+          seed=${SEED:-$(( (RANDOM << 15) | RANDOM ))}
+          echo "seed $seed, $COUNT patterns, nesting depth $DEPTH" | tee -a "$GITHUB_STEP_SUMMARY"
+          node tests/tools/GenerateEcmaScriptCorpus.mjs --seed "$seed" --count "$COUNT" --depth "$DEPTH" > corpus.tsv
+          ALGEX_ECMASCRIPT_CORPUS=corpus.tsv .build/linux/bin/AlgexTests Differential.ClassicRegex
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: failing-corpus-depth-${{ matrix.depth }}
+          path: corpus.tsv
