@@ -29,8 +29,8 @@ test` runs the Windows tests through Wine on Linux (natively on Windows) and say
 (`algex --version`).
 
 **VS Code.** `.vscode/` holds the build and test tasks, two debug configurations, and the settings that point
-IntelliSense at `.build/compile_commands.json` (C++26 flags, include paths, the Python and Emscripten bindings;
-`.clangd` does the same for clangd) and Pylance at the module built by `make python`. Open the folder from `nix
+IntelliSense, and clangd if you use it instead, at `.build/compile_commands.json` (C++26 flags, include paths, the
+Python and Emscripten bindings) and Pylance at the module built by `make python`. Open the folder from `nix
 develop`, or with the direnv extension, so that the editor finds the same compilers as `make`. The published
 packages need nothing: the Python wheels carry typed stubs (`_algex.pyi`, `py.typed`) and the npm package its
 TypeScript declarations, both documented, so completion, signatures and type errors work in Python and in

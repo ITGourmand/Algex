@@ -32,6 +32,8 @@ no warning (`-Werror` is on).
 | `export/PYTHON/`, `export/WEB/` | the Python module and the WebAssembly build, each with its tests |
 | `docs/` | the documentation, published on GitHub Pages by the release |
 | `.github/` | the workflows and the release scripts |
+| `pyproject.toml` | the Python package (code in `export/PYTHON/`); at the root because a source distribution only carries what is under it, and the module needs `include/Algex/` |
+| `flake.nix`, `.envrc` | the development environment: `nix develop`, or direnv |
 
 ## Style
 

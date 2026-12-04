@@ -481,7 +481,7 @@ jobs:
           if npm view "algex@$version" version > /dev/null 2>&1; then
             echo "algex@$version is already on npm"
           else
-            npm publish "$package" --access public
+            npm publish "./$package" --access public
           fi
 
   deploy-playground:
