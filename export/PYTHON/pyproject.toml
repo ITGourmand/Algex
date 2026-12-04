@@ -1,18 +1,26 @@
 [build-system]
-requires = ["scikit-build-core>=0.10", "nanobind>=2.4"]
+requires = ["scikit-build-core>=0.11", "nanobind>=2.4"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "algex"
 dynamic = ["version"]
 description = "Regular expressions extended with algebraic variables, typed captures and conditions"
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.9"
+keywords = ["regex", "regular-expression", "parser", "algebra"]
 classifiers = [
     "Programming Language :: C++",
     "Programming Language :: Python :: 3",
     "Topic :: Text Processing",
     "Typing :: Typed",
 ]
+
+[project.urls]
+Homepage = "https://github.com/ITGourmand/Algex"
+Playground = "https://itgourmand.github.io/Algex/"
+Issues = "https://github.com/ITGourmand/Algex/issues"
 
 [project.optional-dependencies]
 test = ["pytest"]

@@ -18,7 +18,7 @@ a{n}b{m}a{p}  where  p == n + m    the last block is as long as the first two to
 
 On top of matching, Algex **explains failures**, **generates examples** and **counter-examples**, and ships an
 `algex` command that works like `grep`, a **Python** module and a **WebAssembly** build with a playground that runs in
-the browser (`export/`).
+the browser (`export/`): [itgourmand.github.io/Algex](https://itgourmand.github.io/Algex/).
 
 ---
 
@@ -366,7 +366,12 @@ except algex.CompileError as error:                  # a ValueError: error.msg, 
 `pip install ./export/PYTHON` installs it (scikit-build-core + CMake ≥ 3.30, which pip fetches if needed; the compiler
 must handle C++23 at least: `CXX=g++-14 pip install ./export/PYTHON`). From Python 3.12 on, the module uses the
 stable ABI (`_algex.abi3.so`): one build serves every later CPython. Each release attaches wheels built and tested by
-cibuildwheel (see below), so `pip install <URL of the wheel>` needs no compiler.
+cibuildwheel (see below), and pip picks the right one, without a compiler:
+
+```sh
+pip install algex                                    # from PyPI, once publishing is set up (see Publishing)
+pip install algex --find-links https://github.com/ITGourmand/Algex/releases/expanded_assets/v1.1.0
+```
 
 ## WebAssembly and the playground (`export/WEB`)
 
@@ -381,11 +386,13 @@ cibuildwheel (see below), so `pip install <URL of the wheel>` needs no compiler.
 ```sh
 make web && python3 -m http.server -d .build/web/bin    # then open http://localhost:8000
 npm install ./.build/web/bin                             # or the algex-*.tgz attached to a release
+npm install algex                                        # from npm, once publishing is set up (see Publishing)
 ```
 
 The playground highlights the matches and lists their variables, checks a text line by line with the explanation of
 each failure, generates examples and counter-examples, shows the compiled program and the warnings of the analysis,
-and keeps the whole state in the address so that a link reproduces it.
+and keeps the whole state in the address so that a link reproduces it. Each final release puts its single-file
+playground on GitHub Pages: <https://itgourmand.github.io/Algex/>.
 
 ```js
 import { loadAlgex, AlgexCompileError } from './algex.mjs';
@@ -507,8 +514,8 @@ match the empty string.
 - **UTF-8**: the text is bytes; `.` and `{n}` count bytes. The Python and JavaScript APIs convert positions to
   characters, but `.` still matches one byte of an accented letter.
 - **Python wheels**: Linux wheels are required for a release; macOS (Apple Clang) and Windows (clang-cl) ones are
-  attached only when cibuildwheel managed to build and test them. The wheels are not published on PyPI (that would
-  take a PyPI project and a trusted-publisher token).
+  attached only when cibuildwheel managed to build and test them. No source distribution is published: the package
+  builds from the repository (`pip install ./export/PYTHON`), whose C++ sources live outside `export/PYTHON`.
 - **Lookbehind** of variable length is not supported.
 - The automaton does not handle anchors inside the pattern, lookarounds or atomic groups exactly: for those, it is
   only a prefilter and the engine decides (with its memo, in polynomial time for a pure regex).
@@ -516,3 +523,8 @@ match the empty string.
   clearings in one call the engine takes over.
 - An algebraic pattern **that fails** with a non-linear condition can take quadratic work;
   `MatchLimits::maximumBacktracks` bounds that cost.
+
+## License
+
+[MIT](LICENSE): use, copy, modify, publish, distribute, sublicense and sell, provided the copyright and license notice
+stay with the copies.

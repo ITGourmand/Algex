@@ -2,6 +2,8 @@
     "name": "algex",
     "version": "0.0.0-dev",
     "description": "Regular expressions extended with algebraic variables, typed captures and conditions, compiled to WebAssembly",
+    "license": "MIT",
+    "homepage": "https://itgourmand.github.io/Algex/",
     "type": "module",
     "exports": {
         ".": {
@@ -10,11 +12,22 @@
         }
     },
     "types": "./algex.d.mts",
-    "files": ["algex.mjs", "algex-api.mjs", "algex-core.mjs", "algex.d.mts"],
+    "files": [
+        "algex.mjs",
+        "algex-api.mjs",
+        "algex-core.mjs",
+        "algex.d.mts"
+    ],
     "engines": {
         "node": ">=18"
     },
-    "keywords": ["regex", "regular-expression", "algebra", "webassembly", "parser"],
+    "keywords": [
+        "regex",
+        "regular-expression",
+        "algebra",
+        "webassembly",
+        "parser"
+    ],
     "repository": {
         "type": "git",
         "url": "git+https://github.com/ITGourmand/Algex.git",

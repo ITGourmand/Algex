@@ -1,0 +1,52 @@
+name: Playground
+
+# Puts the single-file playground of a release on GitHub Pages, as its index.html. Called by the release workflow
+# after each final release; Run workflow redeploys any release (the latest one when the tag is left empty).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to deploy (empty for the latest release)
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy:
+    name: Deploy to GitHub Pages
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download the playground of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download ${TAG:+"$TAG"} --repo "$GITHUB_REPOSITORY" --pattern 'algex-*-playground.html' --dir dist
+          playgrounds=(dist/algex-*-playground.html)
+          if [ "${#playgrounds[@]}" -ne 1 ]; then
+            echo "::error::expected one playground in the release, found ${#playgrounds[@]}"
+            exit 1
+          fi
+          mkdir site
+          cp "${playgrounds[0]}" site/index.html
+          echo "Deploying **$(basename "${playgrounds[0]}")**" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

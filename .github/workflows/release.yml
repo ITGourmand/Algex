@@ -286,31 +286,24 @@ jobs:
       - name: Release notes
         env:
           TAG: ${{ needs.version.outputs.tag }}
+          PUBLISH_PYPI: ${{ vars.PUBLISH_PYPI }}
+          PUBLISH_NPM: ${{ vars.PUBLISH_NPM }}
+          DEPLOY_PLAYGROUND: ${{ vars.DEPLOY_PLAYGROUND }}
         run: |
-          .github/scripts/release-notes.sh "$TAG" > notes.md
-          cat >> notes.md << 'NOTES'
-
-          ## What's in the archives
-
-          Each archive holds `bin/algex` (or `algex.exe`), the static library `lib/libAlgex.a` and its headers in
-          `include/Algex/`. The Linux binary is fully static and runs on any x86-64 Linux; the Windows one only needs the
-          system DLLs. Linking the library requires GCC 14 or later with `-std=gnu++26` (or `-std=c++26`).
-
-          **Python**: `pip install <URL of the wheel>`. The `cp312-abi3` wheels serve every CPython from 3.12 on; 3.9 to
-          3.11 and the free-threaded 3.14 have their own. `manylinux` wheels need glibc 2.28 or later (any distribution
-          since 2018), `musllinux` ones are for Alpine; the C++ runtime is inside the wheel. macOS and Windows wheels are
-          attached when their build and tests passed.
-
-          **JavaScript / WebAssembly**: `npm install <URL of algex-*.tgz>`, then `import { loadAlgex } from 'algex'`
-          (types included). The WebAssembly is embedded in the module: there is no file to serve beside it.
-          `algex-*-playground.html` is the whole playground in one file: download it and open it, no server needed.
-          `algex-*-web.zip` holds the same files unpacked.
+          {
+            python3 .github/scripts/release-downloads.py "$TAG" "$GITHUB_REPOSITORY" dist
+            echo
+            .github/scripts/release-notes.sh "$TAG"
+            echo
+            cat << 'NOTES'
+          ## Quick start
 
           ```sh
           algex 'a{n}b{m}a{p}' --where 'p == n + m' -x words.txt
           algex 'a{n}b{n}c{n}' --explain aaabbcc
           ```
           NOTES
+          } > notes.md
           cat notes.md
       - uses: softprops/action-gh-release@v2
         with:
@@ -319,3 +312,75 @@ jobs:
           body_path: notes.md
           files: dist/*
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+
+  # The three jobs below run once their variable (PUBLISH_PYPI, PUBLISH_NPM, DEPLOY_PLAYGROUND) is "true" in
+  # Settings > Secrets and variables > Actions > Variables, after the one-time setup of the README (Publishing).
+  # Final releases only; a re-run skips what is already published.
+  publish-pypi:
+    name: Publish on PyPI
+    needs: [version, publish]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' && needs.version.outputs.prerelease != 'true' &&
+      vars.PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/p/algex
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-python-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  publish-npm:
+    name: Publish on npm
+    needs: [version, publish]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' && needs.version.outputs.prerelease != 'true' &&
+      vars.PUBLISH_NPM == 'true'
+    runs-on: ubuntu-24.04
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/algex
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install --global npm@latest
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-web
+          path: dist
+      - name: npm publish (trusted publishing)
+        run: |
+          package=$(ls dist/algex-[0-9]*.tgz)
+          version=$(basename "$package" .tgz)
+          version=${version#algex-}
+          if npm view "algex@$version" version > /dev/null 2>&1; then
+            echo "algex@$version is already on npm"
+          else
+            npm publish "$package" --access public
+          fi
+
+  deploy-playground:
+    name: Playground on GitHub Pages
+    needs: [version, publish]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' && needs.version.outputs.prerelease != 'true' &&
+      vars.DEPLOY_PLAYGROUND == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/playground.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}

@@ -263,7 +263,7 @@ else ifeq ($(NODE),)
 web web-test:
 	@echo "❌ export/WEB needs Node.js to inline the playground and run the tests: run inside \"nix develop\""; exit 1
 else
-web: $(WEB_CORE) $(WEB_FILES) $(WEB_PLAYGROUND) $(WEB_PACKAGE_JSON)
+web: $(WEB_CORE) $(WEB_FILES) $(WEB_PLAYGROUND) $(WEB_PACKAGE_JSON) $(WEB_BIN_DIR)/README.md $(WEB_BIN_DIR)/LICENSE
 
 web-test: web
 	@echo "🌐 WebAssembly tests [$(WEB_BIN_DIR)]"
@@ -327,6 +327,10 @@ $(WEB_BIN_DIR)/%: $(WEB_EXPORT_DIR)/playground/%
 $(WEB_PLAYGROUND): $(WEB_EXPORT_DIR)/tools/SingleFilePlayground.mjs $(WEB_CORE) $(WEB_FILES)
 	@echo "🌐 Inlining the playground -> $@"
 	$(NODE) $< $(WEB_BIN_DIR) $@
+
+$(WEB_BIN_DIR)/LICENSE: LICENSE
+	@mkdir -p $(@D)
+	cp $< $@
 
 $(WEB_PACKAGE_JSON): $(WEB_EXPORT_DIR)/package.json $(VERSION_FILE)
 	sed 's/"version": "[^"]*"/"version": "$(VERSION)"/' $< > $@
