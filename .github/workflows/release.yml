@@ -41,7 +41,7 @@ jobs:
     name: Tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-toolchain
       - run: make -j"$(nproc)" TARGET_OS=linux test CC=g++-14
       - run: make -j"$(nproc)" TARGET_OS=linux test CC=g++-14 SANITIZE=1
@@ -54,7 +54,7 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       prerelease: ${{ steps.resolve.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Resolve the tag (tag push) or bump VERSION and tag (manual run)
@@ -107,7 +107,7 @@ jobs:
     needs: version
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.tag }}
       - uses: ./.github/actions/linux-toolchain
@@ -141,7 +141,7 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.tag }}
       - uses: msys2/setup-msys2@v2
@@ -178,7 +178,7 @@ jobs:
     needs: version
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.tag }}
       - uses: actions/setup-node@v4
@@ -219,7 +219,7 @@ jobs:
           - { name: Linux x86-64, runner: ubuntu-24.04, slug: linux-x86_64 }
           - { name: Linux ARM64, runner: ubuntu-24.04-arm, slug: linux-aarch64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.tag }}
       - uses: actions/setup-python@v5
@@ -247,7 +247,7 @@ jobs:
           - { name: macOS ARM64, runner: macos-14, slug: macos-arm64 }
           - { name: Windows x86-64, runner: windows-2022, slug: windows-x86_64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.tag }}
       - uses: actions/setup-python@v5
@@ -269,7 +269,7 @@ jobs:
       needs.build-web.result == 'success' && needs.build-python.result == 'success'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.tag }}
           fetch-depth: 0
