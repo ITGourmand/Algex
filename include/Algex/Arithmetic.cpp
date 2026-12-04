@@ -1,20 +1,41 @@
 #include "Algex/Arithmetic.hpp"
 
 #include <array>
+#include <charconv>
 #include <limits>
 
 namespace Algex::Arithmetic {
 
 namespace {
 
-__extension__ typedef unsigned __int128 UnsignedWide;
-
 constexpr Integer smallestInteger = std::numeric_limits<Integer>::min();
+
+#if defined(__SIZEOF_INT128__) && !defined(_MSC_VER)
+__extension__ typedef unsigned __int128 UnsignedWide;
 
 std::uint64_t multiplyModulo(std::uint64_t left, std::uint64_t right, std::uint64_t modulus)
 {
     return static_cast<std::uint64_t>(static_cast<UnsignedWide>(left) * right % modulus);
 }
+#else
+std::uint64_t addModulo(std::uint64_t left, std::uint64_t right, std::uint64_t modulus)
+{
+    return left >= modulus - right ? left - (modulus - right) : left + right;
+}
+
+std::uint64_t multiplyModulo(std::uint64_t left, std::uint64_t right, std::uint64_t modulus)
+{
+    std::uint64_t product = 0;
+    left %= modulus;
+    for (; right > 0; right >>= 1) {
+        if (right & 1) {
+            product = addModulo(product, left, modulus);
+        }
+        left = addModulo(left, left, modulus);
+    }
+    return product;
+}
+#endif
 
 std::uint64_t powerModulo(std::uint64_t base, std::uint64_t exponent, std::uint64_t modulus)
 {
@@ -156,6 +177,72 @@ bool isPrime(Integer value)
     return true;
 }
 
+EvaluationStatus parseDecimal(std::string_view text, bool allowSign, Integer& result)
+{
+    bool negative = false;
+    if (allowSign && !text.empty() && (text.front() == '-' || text.front() == '+')) {
+        negative = text.front() == '-';
+        text.remove_prefix(1);
+    }
+    if (text.empty()) {
+        return EvaluationStatus::NotANumber;
+    }
+    Integer magnitude = 0;
+    for (const char character : text) {
+        if (character < '0' || character > '9') {
+            return EvaluationStatus::NotANumber;
+        }
+        const Integer digit = character - '0';
+        if (__builtin_mul_overflow(magnitude, Integer{10}, &magnitude) || __builtin_sub_overflow(magnitude, digit, &magnitude)) {
+            return EvaluationStatus::Overflow;
+        }
+    }
+    if (negative) {
+        result = magnitude;
+        return EvaluationStatus::Valid;
+    }
+    return negate(magnitude, result);
+}
+
+EvaluationStatus parseHexadecimal(std::string_view text, Integer& result)
+{
+    if (text.empty()) {
+        return EvaluationStatus::NotANumber;
+    }
+    Integer value = 0;
+    for (const char character : text) {
+        Integer digit = 0;
+        if (character >= '0' && character <= '9') {
+            digit = character - '0';
+        } else if (character >= 'a' && character <= 'f') {
+            digit = character - 'a' + 10;
+        } else if (character >= 'A' && character <= 'F') {
+            digit = character - 'A' + 10;
+        } else {
+            return EvaluationStatus::NotANumber;
+        }
+        if (__builtin_mul_overflow(value, Integer{16}, &value) || __builtin_add_overflow(value, digit, &value)) {
+            return EvaluationStatus::Overflow;
+        }
+    }
+    result = value;
+    return EvaluationStatus::Valid;
+}
+
+void appendDecimal(Integer value, std::string& output)
+{
+    std::array<char, 24> digits{};
+    const auto converted = std::to_chars(digits.data(), digits.data() + digits.size(), value);
+    output.append(digits.data(), converted.ptr);
+}
+
+void appendHexadecimal(Integer value, std::string& output)
+{
+    std::array<char, 24> digits{};
+    const auto converted = std::to_chars(digits.data(), digits.data() + digits.size(), value, 16);
+    output.append(digits.data(), converted.ptr);
+}
+
 std::string_view describe(EvaluationStatus status)
 {
     switch (status) {
@@ -167,6 +254,16 @@ std::string_view describe(EvaluationStatus status)
         return "division by zero";
     case EvaluationStatus::NegativeExponent:
         return "negative exponent";
+    case EvaluationStatus::NotANumber:
+        return "not a number";
+    case EvaluationStatus::NegativeRepetition:
+        return "a text cannot be repeated a negative number of times";
+    case EvaluationStatus::TextTooLong:
+        return "text too long (16 MiB at most)";
+    case EvaluationStatus::EmptyList:
+        return "the list is empty";
+    case EvaluationStatus::IndexOutOfRange:
+        return "index out of the list";
     }
     return "unknown";
 }

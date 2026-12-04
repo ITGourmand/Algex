@@ -1,0 +1,50 @@
+#pragma once
+
+#include "Algex/CompileError.hpp"
+#include "Algex/ExpressionSyntax.hpp"
+
+#include <expected>
+#include <functional>
+#include <optional>
+#include <string_view>
+
+namespace Algex {
+
+enum class ExpectedValue : unsigned char {
+    Integer,
+    Condition,
+    IntegerOrText,
+};
+
+struct VariableTyping {
+    ValueKind elementKind = ValueKind::Integer;
+    bool isList = false;
+};
+
+class ExpressionTypeChecker {
+public:
+    using VariableKindLookup = std::function<std::optional<VariableTyping>(std::string_view)>;
+
+    static std::expected<ValueKind, CompileError> check(ExpressionTree& tree, ExpectedValue expected, const VariableKindLookup& lookup);
+
+private:
+    struct TypeFailure {
+        CompileError error;
+    };
+
+    ExpressionTypeChecker(ExpressionTree& tree, const VariableKindLookup& lookup);
+
+    ValueKind kindOf(ExpressionNodeIndex index);
+    ValueKind kindOfFunctionCall(const ExpressionNode& call);
+    std::optional<ValueKind> kindOfListAggregate(const ExpressionNode& call);
+    VariableTyping typingOf(const ExpressionNode& variable) const;
+    void require(ExpressionNodeIndex operand, ValueKind expected, std::string_view context);
+    [[noreturn]] void fail(std::size_t at, std::string message) const;
+
+    ExpressionTree& tree;
+    const VariableKindLookup& lookup;
+};
+
+std::string_view describeKind(ValueKind kind);
+
+}

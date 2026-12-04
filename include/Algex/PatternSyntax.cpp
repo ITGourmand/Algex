@@ -45,6 +45,8 @@ bool isRepeatable(PatternNodeKind kind)
     case PatternNodeKind::ByteClass:
     case PatternNodeKind::Group:
     case PatternNodeKind::BackReference:
+    case PatternNodeKind::ExpressionReference:
+    case PatternNodeKind::SubroutineCall:
     case PatternNodeKind::AtomicGroup:
         return true;
     default:
@@ -175,6 +177,12 @@ NodeIndex PatternSyntax::addNode(PatternNode node)
     return static_cast<NodeIndex>(nodes.size() - 1);
 }
 
+std::uint32_t PatternSyntax::addExpression(ExpressionTree tree, ExpressionRole role)
+{
+    expressions.push_back(EmbeddedExpression{std::move(tree), role});
+    return static_cast<std::uint32_t>(expressions.size() - 1);
+}
+
 PatternParser::PatternParser(std::string_view patternText, PatternOptions options)
     : pattern(patternText)
     , flags{options.caseInsensitive, options.multiline, options.dotMatchesNewline, options.extendedSyntax}
@@ -185,10 +193,12 @@ std::expected<PatternSyntax, CompileError> PatternParser::parse()
 {
     try {
         syntax.root = parseAlternation();
+        syntax.patternRoot = syntax.root;
         if (!atEnd()) {
             fail(position, "`)` without a matching `(`");
         }
         resolveBackReferences();
+        resolveSubroutineCalls();
         return std::move(syntax);
     } catch (const ParseFailure& failure) {
         return std::unexpected(failure.error);
@@ -198,17 +208,16 @@ std::expected<PatternSyntax, CompileError> PatternParser::parse()
 std::expected<void, CompileError> PatternParser::attachExternalCondition(PatternSyntax& syntax, std::string_view conditionText)
 {
     ExpressionParser expressionParser(conditionText, 0, ErrorSource::Condition);
-    auto condition = expressionParser.parseCondition();
+    auto condition = expressionParser.parse();
     if (!condition) {
         return std::unexpected(condition.error());
     }
     if (expressionParser.endPosition() != conditionText.size()) {
         return std::unexpected(CompileError(ErrorSource::Condition, expressionParser.endPosition(), "unexpected character after the condition"));
     }
-    syntax.conditions.push_back(std::move(*condition));
     PatternNode conditionNode;
     conditionNode.kind = PatternNodeKind::Condition;
-    conditionNode.conditionIndex = static_cast<std::uint32_t>(syntax.conditions.size() - 1);
+    conditionNode.expressionIndex = syntax.addExpression(std::move(*condition), ExpressionRole::Condition);
     const NodeIndex conditionIndex = syntax.addNode(std::move(conditionNode));
     PatternNode sequence;
     sequence.kind = PatternNodeKind::Sequence;
@@ -334,7 +343,9 @@ NodeIndex PatternParser::parseParenthesizedConstruct(std::size_t start)
     }
     if (consume("<") || consume("P<")) {
         const std::size_t nameStart = position;
-        std::string name = parseGroupName('>');
+        std::string name = parseCaptureGroupName();
+        group.capturesIntoList = consume("[]");
+        group.declaredConversion = parseCaptureConversion();
         if (isAsciiDigit(name.front())) {
             fail(nameStart, "a group name must start with a letter or `_`");
         }
@@ -368,6 +379,9 @@ NodeIndex PatternParser::parseParenthesizedConstruct(std::size_t start)
         comment.sourceEnd = position;
         return addNode(std::move(comment));
     }
+    if (isAt('R') || isAt('&') || isAsciiDigit(peek()) || pattern.substr(position).starts_with("P>")) {
+        return parseSubroutineCall(start);
+    }
     if (consume("P=")) {
         PatternNode reference;
         reference.kind = PatternNodeKind::BackReference;
@@ -396,25 +410,67 @@ NodeIndex PatternParser::parseScopedGroup(std::size_t start, PatternNode group)
 
 NodeIndex PatternParser::parseConditionConstruct(std::size_t start)
 {
-    ExpressionParser expressionParser(pattern, position, ErrorSource::Pattern);
-    auto condition = expressionParser.parseCondition();
-    if (!condition) {
-        throw ParseFailure{condition.error()};
-    }
-    position = expressionParser.endPosition();
-    if (!consume("}")) {
-        fail(position, "`}` expected to close the condition");
-    }
+    ExpressionTree condition = parseEmbeddedExpression("the condition");
     if (!consume(")")) {
         fail(position, "`)` expected after `}`");
     }
-    syntax.conditions.push_back(std::move(*condition));
     PatternNode conditionNode;
     conditionNode.kind = PatternNodeKind::Condition;
-    conditionNode.conditionIndex = static_cast<std::uint32_t>(syntax.conditions.size() - 1);
+    conditionNode.expressionIndex = syntax.addExpression(std::move(condition), ExpressionRole::Condition);
     conditionNode.sourceStart = start;
     conditionNode.sourceEnd = position;
     return addNode(std::move(conditionNode));
+}
+
+NodeIndex PatternParser::parseExpressionReference(std::size_t start)
+{
+    ExpressionTree value = parseEmbeddedExpression("the \\k{...} expression");
+    PatternNode reference;
+    reference.kind = PatternNodeKind::ExpressionReference;
+    reference.expressionIndex = syntax.addExpression(std::move(value), ExpressionRole::MatchedValue);
+    reference.caseInsensitive = flags.caseInsensitive;
+    reference.sourceStart = start;
+    reference.sourceEnd = position;
+    return addNode(std::move(reference));
+}
+
+NodeIndex PatternParser::parseSubroutineCall(std::size_t start)
+{
+    PatternNode call;
+    call.kind = PatternNodeKind::SubroutineCall;
+    if (consume("R")) {
+        call.captureGroup = 0;
+    } else if (consume("&") || consume("P>")) {
+        call.referencedGroupName = readGroupName();
+    } else {
+        const std::size_t digitsStart = position;
+        while (isAsciiDigit(peek())) {
+            ++position;
+        }
+        if (std::from_chars(pattern.data() + digitsStart, pattern.data() + position, call.captureGroup).ec != std::errc{}) {
+            fail(digitsStart, "group number too large");
+        }
+    }
+    if (!consume(")")) {
+        fail(position, "`)` expected to close the recursive call");
+    }
+    call.sourceStart = start;
+    call.sourceEnd = position;
+    return addNode(std::move(call));
+}
+
+ExpressionTree PatternParser::parseEmbeddedExpression(std::string_view closingContext)
+{
+    ExpressionParser expressionParser(pattern, position, ErrorSource::Pattern);
+    auto expression = expressionParser.parse();
+    if (!expression) {
+        throw ParseFailure{expression.error()};
+    }
+    position = expressionParser.endPosition();
+    if (!consume("}")) {
+        fail(position, std::format("`}}` expected to close {}", closingContext));
+    }
+    return std::move(*expression);
 }
 
 NodeIndex PatternParser::parseFlagConstruct(std::size_t start)
@@ -497,8 +553,11 @@ NodeIndex PatternParser::parseEscapeAtom(std::size_t start)
     case 'x':
         return makeLiteral(parseHexadecimalByte(start), start);
     case 'k': {
+        if (consume("{")) {
+            return parseExpressionReference(start);
+        }
         if (!consume("<")) {
-            fail(position, "`<` expected after \\k");
+            fail(position, "`<` or `{` expected after \\k");
         }
         PatternNode reference;
         reference.kind = PatternNodeKind::BackReference;
@@ -627,7 +686,7 @@ unsigned char PatternParser::parseHexadecimalByte(std::size_t escapeStart)
     return static_cast<unsigned char>(high * 16 + low);
 }
 
-std::string PatternParser::parseGroupName(char terminator)
+std::string PatternParser::readGroupName()
 {
     const std::size_t start = position;
     while (!atEnd() && (isAsciiAlphanumeric(pattern[position]) || pattern[position] == '_')) {
@@ -636,12 +695,58 @@ std::string PatternParser::parseGroupName(char terminator)
     if (position == start) {
         fail(start, "group name expected");
     }
+    return std::string(pattern.substr(start, position - start));
+}
+
+std::string PatternParser::parseGroupName(char terminator)
+{
+    std::string name = readGroupName();
     if (!isAt(terminator)) {
         fail(position, std::format("`{}` expected after the group name", terminator));
     }
-    std::string name(pattern.substr(start, position - start));
     ++position;
     return name;
+}
+
+std::string PatternParser::parseCaptureGroupName()
+{
+    std::string name = readGroupName();
+    if (!isAt(':') && !isAt('>') && !pattern.substr(position).starts_with("[]")) {
+        fail(position, "`>` expected after the group name (or `[]` for a list, `:type` for a type)");
+    }
+    return name;
+}
+
+std::optional<CaptureConversion> PatternParser::parseCaptureConversion()
+{
+    struct NamedConversion {
+        std::string_view name;
+        CaptureConversion conversion;
+    };
+    static constexpr std::array namedConversions{
+        NamedConversion{"int", CaptureConversion::SignedDecimal},
+        NamedConversion{"hex", CaptureConversion::Hexadecimal},
+        NamedConversion{"str", CaptureConversion::Text},
+    };
+    if (consume(">")) {
+        return std::nullopt;
+    }
+    if (!consume(":")) {
+        fail(position, "`>` expected after the group name (or `:type>`)");
+    }
+    const std::size_t typeStart = position;
+    while (!atEnd() && isAsciiLetter(pattern[position])) {
+        ++position;
+    }
+    const std::string_view typeName = pattern.substr(typeStart, position - typeStart);
+    const auto found = std::ranges::find(namedConversions, typeName, &NamedConversion::name);
+    if (found == namedConversions.end()) {
+        fail(typeStart, std::format("unknown capture type `{}` (available: int, hex, str)", typeName));
+    }
+    if (!consume(">")) {
+        fail(position, "`>` expected after the capture type");
+    }
+    return found->conversion;
 }
 
 NodeIndex PatternParser::applyQuantifiers(NodeIndex atom)
@@ -766,14 +871,14 @@ RepetitionBound PatternParser::parseBraceBound()
         return bound;
     }
     ExpressionParser expressionParser(pattern, start, ErrorSource::Pattern);
-    auto expression = expressionParser.parseIntegerExpression();
+    auto expression = expressionParser.parse();
     if (!expression) {
         throw ParseFailure{expression.error()};
     }
     position = expressionParser.endPosition();
     RepetitionBound bound;
     bound.kind = RepetitionBound::Kind::Expression;
-    bound.expression = std::move(*expression);
+    bound.expressionIndex = syntax.addExpression(std::move(*expression), ExpressionRole::RepetitionBound);
     return bound;
 }
 
@@ -799,6 +904,25 @@ void PatternParser::resolveBackReferences()
         }
         if (node.captureGroup == 0 || node.captureGroup > syntax.captureGroupCount) {
             fail(node.sourceStart, std::format("backreference to group {} which does not exist", node.captureGroup));
+        }
+    }
+}
+
+void PatternParser::resolveSubroutineCalls()
+{
+    for (PatternNode& node : syntax.nodes) {
+        if (node.kind != PatternNodeKind::SubroutineCall) {
+            continue;
+        }
+        if (!node.referencedGroupName.empty()) {
+            const auto found = std::ranges::find(syntax.captureGroupNames, node.referencedGroupName);
+            if (found == syntax.captureGroupNames.end()) {
+                fail(node.sourceStart, std::format("the group `{}` does not exist", node.referencedGroupName));
+            }
+            node.captureGroup = static_cast<std::uint32_t>(found - syntax.captureGroupNames.begin());
+        }
+        if (node.captureGroup > syntax.captureGroupCount) {
+            fail(node.sourceStart, std::format("call to group {} which does not exist", node.captureGroup));
         }
     }
 }

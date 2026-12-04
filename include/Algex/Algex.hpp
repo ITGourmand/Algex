@@ -7,4 +7,5 @@
 #include "Algex/Explanation.hpp"
 #include "Algex/Match.hpp"
 #include "Algex/Pattern.hpp"
+#include "Algex/TextOffsets.hpp"
 #include "Algex/Version.hpp"

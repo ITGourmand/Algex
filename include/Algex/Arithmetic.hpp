@@ -2,6 +2,7 @@
 
 #include "Algex/Base.hpp"
 
+#include <string>
 #include <string_view>
 
 namespace Algex {
@@ -11,7 +12,14 @@ enum class EvaluationStatus : unsigned char {
     Overflow,
     DivisionByZero,
     NegativeExponent,
+    NotANumber,
+    NegativeRepetition,
+    TextTooLong,
+    EmptyList,
+    IndexOutOfRange,
 };
+
+inline constexpr std::size_t maximumTextLength = std::size_t{1} << 24;
 
 struct EvaluationResult {
     EvaluationStatus status = EvaluationStatus::Valid;
@@ -45,6 +53,11 @@ EvaluationStatus floorModulo(Integer dividend, Integer divisor, Integer& remaind
 EvaluationStatus power(Integer base, Integer exponent, Integer& result);
 EvaluationStatus greatestCommonDivisor(Integer left, Integer right, Integer& result);
 bool isPrime(Integer value);
+
+EvaluationStatus parseDecimal(std::string_view text, bool allowSign, Integer& result);
+EvaluationStatus parseHexadecimal(std::string_view text, Integer& result);
+void appendDecimal(Integer value, std::string& output);
+void appendHexadecimal(Integer value, std::string& output);
 
 std::string_view describe(EvaluationStatus status);
 

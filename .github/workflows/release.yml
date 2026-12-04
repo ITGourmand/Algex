@@ -43,8 +43,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-toolchain
-      - run: make -j"$(nproc)" test CC=g++-14
-      - run: make -j"$(nproc)" test CC=g++-14 SANITIZE=1
+      - run: make -j"$(nproc)" TARGET_OS=linux test CC=g++-14
+      - run: make -j"$(nproc)" TARGET_OS=linux test CC=g++-14 SANITIZE=1
 
   version:
     name: Version and tag
@@ -111,7 +111,7 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.tag }}
       - uses: ./.github/actions/linux-toolchain
-      - run: make -j"$(nproc)" linux CC=g++-14 LDFLAGS="-static -lpthread"
+      - run: make -j"$(nproc)" linux CC=g++-14
       - name: The binary is static and works
         run: |
           file .build/linux/bin/algex
@@ -171,9 +171,102 @@ jobs:
           path: dist/algex-*.zip
           if-no-files-found: error
 
+  # The WebAssembly module (the .wasm is embedded in algex-core.mjs), its JavaScript API and the playground, tested
+  # under Node before packaging three ways: the whole folder, the npm package, and the playground as one HTML file.
+  build-web:
+    name: WebAssembly and playground
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+      - run: make -j"$(nproc)" web-test
+      - name: Package
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          archive=$(.github/scripts/package.sh web "$TAG")
+          unzip -l "$archive"
+          cp .build/web/bin/algex-playground.html "dist/algex-$TAG-playground.html"
+          npm pack .build/web/bin --pack-destination dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-web
+          path: |
+            dist/algex-*.zip
+            dist/algex-*.html
+            dist/algex-*.tgz
+          if-no-files-found: error
+
+  # Python wheels built and tested by cibuildwheel in the manylinux_2_28 and musllinux_1_2 containers: CPython 3.9 to
+  # 3.11, one stable-ABI wheel for 3.12 and later, and free-threaded 3.14. libstdc++ and libgcc are linked statically,
+  # so a wheel only needs the C library of the system.
+  build-python:
+    name: Python wheels (${{ matrix.name }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86-64, runner: ubuntu-24.04, slug: linux-x86_64 }
+          - { name: Linux ARM64, runner: ubuntu-24.04-arm, slug: linux-aarch64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install "cibuildwheel>=3.1,<4"
+      - run: python -m cibuildwheel --output-dir dist export/PYTHON
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-python-${{ matrix.slug }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  # The same on macOS (Apple Clang) and Windows (clang-cl, static C++ runtime). The release does not wait for them to
+  # succeed: their wheels are published only when cibuildwheel has built and tested them.
+  build-python-other-systems:
+    name: Python wheels (${{ matrix.name }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS ARM64, runner: macos-14, slug: macos-arm64 }
+          - { name: Windows x86-64, runner: windows-2022, slug: windows-x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install "cibuildwheel>=3.1,<4"
+      - run: python -m cibuildwheel --output-dir dist export/PYTHON
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-python-${{ matrix.slug }}
+          path: dist/*.whl
+          if-no-files-found: error
+
   publish:
     name: Publish the release
-    needs: [version, build-linux, build-windows]
+    needs: [version, build-linux, build-windows, build-web, build-python, build-python-other-systems]
+    if: >-
+      !cancelled() && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' &&
+      needs.build-web.result == 'success' && needs.build-python.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -202,6 +295,16 @@ jobs:
           Each archive holds `bin/algex` (or `algex.exe`), the static library `lib/libAlgex.a` and its headers in
           `include/Algex/`. The Linux binary is fully static and runs on any x86-64 Linux; the Windows one only needs the
           system DLLs. Linking the library requires GCC 14 or later with `-std=gnu++26` (or `-std=c++26`).
+
+          **Python**: `pip install <URL of the wheel>`. The `cp312-abi3` wheels serve every CPython from 3.12 on; 3.9 to
+          3.11 and the free-threaded 3.14 have their own. `manylinux` wheels need glibc 2.28 or later (any distribution
+          since 2018), `musllinux` ones are for Alpine; the C++ runtime is inside the wheel. macOS and Windows wheels are
+          attached when their build and tests passed.
+
+          **JavaScript / WebAssembly**: `npm install <URL of algex-*.tgz>`, then `import { loadAlgex } from 'algex'`
+          (types included). The WebAssembly is embedded in the module: there is no file to serve beside it.
+          `algex-*-playground.html` is the whole playground in one file: download it and open it, no server needed.
+          `algex-*-web.zip` holds the same files unpacked.
 
           ```sh
           algex 'a{n}b{m}a{p}' --where 'p == n + m' -x words.txt

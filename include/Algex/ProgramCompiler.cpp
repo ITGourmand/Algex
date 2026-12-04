@@ -1,5 +1,7 @@
 #include "Algex/ProgramCompiler.hpp"
 
+#include "Algex/ExpressionTypeChecker.hpp"
+
 #include <algorithm>
 #include <format>
 #include <limits>
@@ -46,7 +48,8 @@ std::string lowercased(std::string text)
 
 bool isMemoPoint(Opcode opcode)
 {
-    return opcode == Opcode::SplitPreferNext || opcode == Opcode::SplitPreferTarget || opcode == Opcode::RepeatByteSet || opcode == Opcode::RepeatLiteral;
+    return opcode == Opcode::SplitPreferNext || opcode == Opcode::SplitPreferTarget || opcode == Opcode::RepeatByteSet || opcode == Opcode::RepeatLiteral
+        || opcode == Opcode::LoopCheck;
 }
 
 bool alwaysRunsBodyAtLeastOnce(const RepetitionSyntax& repetition)
@@ -54,6 +57,26 @@ bool alwaysRunsBodyAtLeastOnce(const RepetitionSyntax& repetition)
     return repetition.minimum.kind == RepetitionBound::Kind::Constant && repetition.minimum.constant >= 1;
 }
 
+}
+
+const Nfa* CompiledPattern::forwardNfa() const
+{
+    std::call_once(automataBuilt, [this] { buildAutomata(); });
+    return forwardAutomaton ? &*forwardAutomaton : nullptr;
+}
+
+const Nfa* CompiledPattern::reverseNfa() const
+{
+    std::call_once(automataBuilt, [this] { buildAutomata(); });
+    return reverseAutomaton ? &*reverseAutomaton : nullptr;
+}
+
+void CompiledPattern::buildAutomata() const
+{
+    forwardAutomaton = buildNfa(*this, NfaDirection::Forward);
+    if (forwardAutomaton) {
+        reverseAutomaton = buildNfa(*this, NfaDirection::Reverse);
+    }
 }
 
 std::string_view CompiledPattern::textOf(NodeIndex node) const
@@ -83,6 +106,7 @@ std::expected<std::shared_ptr<const CompiledPattern>, CompileError> compilePatte
     if (const auto compiledProgram = compiler.run(); !compiledProgram) {
         return std::unexpected(compiledProgram.error());
     }
+    compiled->diagnostics = analyzeConstraints(*compiled);
     return std::shared_ptr<const CompiledPattern>(std::move(compiled));
 }
 
@@ -99,10 +123,13 @@ std::expected<void, CompileError> ProgramCompiler::run()
         output.annotations.assign(syntax.nodes.size(), NodeAnnotation{});
         collectReachableNodes(syntax.root, true);
         declareVariables();
+        checkExpressionTypes();
         buildConstraints();
         output.constraints.buildDependencyIndex(output.variables.size());
+        computeSubroutineMinimumLengths();
         emitNode(syntax.root);
         emit(Instruction{.opcode = Opcode::Accept}, syntax.root);
+        resolveSubroutineTargets();
         program.captureSlotCount = 2 * (syntax.captureGroupCount + 1);
         assignMemoSlots();
         analyze();
@@ -115,6 +142,8 @@ std::expected<void, CompileError> ProgramCompiler::run()
 void ProgramCompiler::collectReachableNodes(NodeIndex index, bool mandatory)
 {
     reachableNodes.emplace_back(index, mandatory);
+    output.annotations[index].reachable = true;
+    output.annotations[index].onMandatoryPath = mandatory;
     const PatternNode& node = syntax.node(index);
     switch (node.kind) {
     case PatternNodeKind::Sequence:
@@ -142,43 +171,213 @@ void ProgramCompiler::collectReachableNodes(NodeIndex index, bool mandatory)
     }
 }
 
+std::vector<std::uint32_t> ProgramCompiler::expressionsOf(NodeIndex index) const
+{
+    const PatternNode& node = syntax.node(index);
+    switch (node.kind) {
+    case PatternNodeKind::Condition:
+    case PatternNodeKind::ExpressionReference:
+        return {node.expressionIndex};
+    case PatternNodeKind::Repetition: {
+        std::vector<std::uint32_t> bounds;
+        for (const RepetitionBound* bound : {&node.repetition.minimum, &node.repetition.maximum}) {
+            if (bound->kind == RepetitionBound::Kind::Expression && std::ranges::find(bounds, bound->expressionIndex) == bounds.end()) {
+                bounds.push_back(bound->expressionIndex);
+            }
+        }
+        return bounds;
+    }
+    default:
+        return {};
+    }
+}
+
 void ProgramCompiler::declareVariables()
 {
+    std::vector<std::string> referencedNames;
+    std::vector<std::string> quantifierNames;
     for (const auto& [index, mandatory] : reachableNodes) {
-        const PatternNode& node = syntax.node(index);
-        if (node.kind != PatternNodeKind::Repetition) {
-            continue;
+        const PatternNodeKind kind = syntax.node(index).kind;
+        if (kind == PatternNodeKind::BackReference) {
+            usesBackReferences = true;
         }
-        for (const RepetitionBound* bound : {&node.repetition.minimum, &node.repetition.maximum}) {
-            if (bound->kind != RepetitionBound::Kind::Expression) {
-                continue;
+        if (kind == PatternNodeKind::SubroutineCall) {
+            usesRecursion = true;
+        }
+        if (kind == PatternNodeKind::Condition || kind == PatternNodeKind::ExpressionReference) {
+            usesVariables = true;
+        }
+        for (const std::uint32_t expression : expressionsOf(index)) {
+            for (std::string& name : expressionTree(expression).variableNames()) {
+                if (kind == PatternNodeKind::Repetition && std::ranges::find(quantifierNames, name) == quantifierNames.end()) {
+                    quantifierNames.push_back(name);
+                }
+                if (std::ranges::find(referencedNames, name) == referencedNames.end()) {
+                    referencedNames.push_back(std::move(name));
+                }
             }
-            for (const std::string& name : bound->expression->variableNames()) {
-                output.variables.declareNamed(name);
-            }
+        }
+    }
+    const std::vector<std::string> listNames = collectListNames();
+    declareCaptureVariables(referencedNames, listNames);
+    for (const std::string& name : quantifierNames) {
+        if (!output.variables.find(name)) {
+            const bool isList = std::ranges::find(listNames, name) != listNames.end();
+            output.variables.declareCount(name, isList ? VariableShape::List : VariableShape::Single);
         }
     }
     if (output.variables.size() > maximumVariableCount) {
         fail(ErrorSource::Pattern, 0, "too many variables: 64 at most");
     }
+    requireDeclaredVariables();
+    usesVariables = usesVariables || output.variables.size() > 0;
+}
+
+std::vector<std::string> ProgramCompiler::collectListNames() const
+{
+    std::vector<std::string> listNames;
+    const auto addName = [&](const std::string& name) {
+        if (std::ranges::find(listNames, name) == listNames.end()) {
+            listNames.push_back(name);
+        }
+    };
     for (const auto& [index, mandatory] : reachableNodes) {
         const PatternNode& node = syntax.node(index);
-        if (node.kind == PatternNodeKind::BackReference) {
-            usesBackReferences = true;
+        if (node.kind == PatternNodeKind::Group && node.capturesIntoList) {
+            addName(syntax.captureGroupNames[node.captureGroup]);
         }
-        if (node.kind != PatternNodeKind::Condition) {
+        if (node.kind != PatternNodeKind::Repetition) {
             continue;
         }
-        usesVariables = true;
-        const ExpressionTree& tree = syntax.conditions[node.conditionIndex];
-        for (const ExpressionNode& expressionNode : tree.nodes) {
-            if (expressionNode.kind == ExpressionNodeKind::Variable && !output.variables.find(expressionNode.variableName)) {
-                fail(tree.source, expressionNode.sourceStart,
-                    std::format("the variable `{0}` is not measured by any quantifier (for example a{{{0}}})", expressionNode.variableName));
+        for (const RepetitionBound* bound : {&node.repetition.minimum, &node.repetition.maximum}) {
+            if (bound->kind == RepetitionBound::Kind::Expression && expressionTree(bound->expressionIndex).isListDeclaration()) {
+                if (!node.repetition.exactForm) {
+                    fail(ErrorSource::Pattern, expressionTree(bound->expressionIndex).sourceOffset, "a list count must be written alone, in the exact form {c[]}");
+                }
+                addName(expressionTree(bound->expressionIndex).rootNode().variableName);
             }
         }
     }
-    usesVariables = usesVariables || output.variables.size() > 0;
+    return listNames;
+}
+
+void ProgramCompiler::declareCaptureVariables(const std::vector<std::string>& referencedNames, const std::vector<std::string>& listNames)
+{
+    std::vector<NodeIndex> groupNodes(syntax.captureGroupCount + 1, noNode);
+    for (const auto& [index, mandatory] : reachableNodes) {
+        const PatternNode& node = syntax.node(index);
+        if (node.kind == PatternNodeKind::Group && node.captureGroup != 0) {
+            groupNodes[node.captureGroup] = index;
+        }
+    }
+    for (std::uint32_t group = 1; group <= syntax.captureGroupCount; ++group) {
+        const std::string& name = syntax.captureGroupNames[group];
+        if (name.empty() || groupNodes[group] == noNode) {
+            continue;
+        }
+        const PatternNode& groupNode = syntax.node(groupNodes[group]);
+        const bool isList = std::ranges::find(listNames, name) != listNames.end();
+        if (isList && !groupNode.capturesIntoList) {
+            fail(ErrorSource::Pattern, groupNode.sourceStart, std::format("`{0}` is a list (declared with {0}[]): write this group (?<{0}[]>...)", name));
+        }
+        if (!isList && std::ranges::find(referencedNames, name) == referencedNames.end()) {
+            continue;
+        }
+        const CaptureConversion conversion = groupNode.declaredConversion ? *groupNode.declaredConversion : inferConversion(groupNodes[group]);
+        output.variables.declareCapture(name, group, conversion, isList ? VariableShape::List : VariableShape::Single);
+    }
+}
+
+void ProgramCompiler::requireDeclaredVariables()
+{
+    for (const auto& [index, mandatory] : reachableNodes) {
+        for (const std::uint32_t expression : expressionsOf(index)) {
+            const ExpressionTree& tree = expressionTree(expression);
+            for (const ExpressionNode& expressionNode : tree.nodes) {
+                const bool namesVariable = expressionNode.kind == ExpressionNodeKind::Variable || expressionNode.kind == ExpressionNodeKind::ListElement;
+                if (namesVariable && !output.variables.find(expressionNode.variableName)) {
+                    fail(tree.source, expressionNode.sourceStart,
+                        std::format("the variable `{0}` is measured by no quantifier (such as a{{{0}}}) and read by no named group (such as (?<{0}>\\d+))",
+                            expressionNode.variableName));
+                }
+            }
+        }
+    }
+}
+
+void ProgramCompiler::checkExpressionTypes()
+{
+    const ExpressionTypeChecker::VariableKindLookup lookup = [this](std::string_view name) -> std::optional<VariableTyping> {
+        const auto variable = output.variables.find(name);
+        if (!variable) {
+            return std::nullopt;
+        }
+        return VariableTyping{output.variables.kindOf(*variable), output.variables.isList(*variable)};
+    };
+    for (const auto& [index, mandatory] : reachableNodes) {
+        for (const std::uint32_t expression : expressionsOf(index)) {
+            EmbeddedExpression& embedded = output.syntax.expressions[expression];
+            if (embedded.role == ExpressionRole::RepetitionBound && embedded.tree.isListDeclaration()) {
+                continue;
+            }
+            ExpectedValue expected = ExpectedValue::Condition;
+            if (embedded.role == ExpressionRole::RepetitionBound) {
+                expected = ExpectedValue::Integer;
+            } else if (embedded.role == ExpressionRole::MatchedValue) {
+                expected = ExpectedValue::IntegerOrText;
+            }
+            if (const auto checked = ExpressionTypeChecker::check(embedded.tree, expected, lookup); !checked) {
+                throw CompileFailure{checked.error()};
+            }
+        }
+    }
+}
+
+CaptureConversion ProgramCompiler::inferConversion(NodeIndex group) const
+{
+    const std::optional<ByteSet> consumed = consumableBytesOf(syntax.node(group).children[0]);
+    if (!consumed || consumed->isEmpty()) {
+        return CaptureConversion::Text;
+    }
+    const bool onlyDigits = !consumed->intersects(ByteSet::digits().complemented());
+    return onlyDigits ? CaptureConversion::Decimal : CaptureConversion::Text;
+}
+
+std::optional<ByteSet> ProgramCompiler::consumableBytesOf(NodeIndex index) const
+{
+    const PatternNode& node = syntax.node(index);
+    switch (node.kind) {
+    case PatternNodeKind::Literal: {
+        ByteSet bytes;
+        for (const char character : node.literalBytes) {
+            bytes.add(static_cast<unsigned char>(character));
+        }
+        return node.caseInsensitive ? bytes.withBothLetterCases() : bytes;
+    }
+    case PatternNodeKind::ByteClass:
+        return node.byteSet;
+    case PatternNodeKind::Sequence:
+    case PatternNodeKind::Alternation:
+    case PatternNodeKind::Group:
+    case PatternNodeKind::AtomicGroup:
+    case PatternNodeKind::Repetition: {
+        ByteSet united;
+        for (NodeIndex child : node.children) {
+            const auto childBytes = consumableBytesOf(child);
+            if (!childBytes) {
+                return std::nullopt;
+            }
+            united.addAll(*childBytes);
+        }
+        return united;
+    }
+    case PatternNodeKind::BackReference:
+    case PatternNodeKind::ExpressionReference:
+    case PatternNodeKind::SubroutineCall:
+        return std::nullopt;
+    default:
+        return ByteSet{};
+    }
 }
 
 VariableIndex ProgramCompiler::declareHiddenVariable(NodeIndex owner)
@@ -206,7 +405,12 @@ void ProgramCompiler::buildRepetitionCount(NodeIndex index, bool mandatory)
     const PatternNode& node = syntax.node(index);
     CountSpecification count;
     std::vector<Constraint> created;
-    if (node.repetition.exactForm) {
+    const RepetitionBound& minimum = node.repetition.minimum;
+    if (node.repetition.exactForm && minimum.kind == RepetitionBound::Kind::Expression && expressionTree(minimum.expressionIndex).isListDeclaration()) {
+        count.appendedList = *output.variables.find(expressionTree(minimum.expressionIndex).rootNode().variableName);
+    } else if (boundReadsLists(node.repetition.minimum) || boundReadsLists(node.repetition.maximum)) {
+        resolveComputedBounds(node, count);
+    } else if (node.repetition.exactForm) {
         resolveExactCount(index, node.repetition.minimum, count, created);
     } else {
         resolveRangeBound(index, node.repetition.minimum, true, count, created);
@@ -222,6 +426,45 @@ void ProgramCompiler::buildRepetitionCount(NodeIndex index, bool mandatory)
     }
 }
 
+bool ProgramCompiler::boundReadsLists(const RepetitionBound& bound) const
+{
+    if (bound.kind != RepetitionBound::Kind::Expression) {
+        return false;
+    }
+    return std::ranges::any_of(expressionTree(bound.expressionIndex).variableNames(), [this](const std::string& name) {
+        const auto variable = output.variables.find(name);
+        return variable && output.variables.isList(*variable);
+    });
+}
+
+void ProgramCompiler::resolveComputedBounds(const PatternNode& node, CountSpecification& count)
+{
+    count.computedWhenReached = true;
+    const auto resolve = [&](const RepetitionBound& bound, Integer& constantLimit, std::optional<std::uint32_t>& expressionSlot) {
+        switch (bound.kind) {
+        case RepetitionBound::Kind::Unbounded:
+            constantLimit = unboundedCount;
+            return;
+        case RepetitionBound::Kind::Constant:
+            constantLimit = bound.constant;
+            return;
+        case RepetitionBound::Kind::Expression: {
+            const ExpressionTree& tree = expressionTree(bound.expressionIndex);
+            expressionSlot = static_cast<std::uint32_t>(program.boundExpressions.size());
+            program.boundExpressions.push_back(compileExpression(tree, tree.root));
+            return;
+        }
+        }
+    };
+    resolve(node.repetition.minimum, count.constantMinimum, count.minimumExpression);
+    if (node.repetition.exactForm) {
+        count.maximumExpression = count.minimumExpression;
+        count.constantMaximum = node.repetition.minimum.kind == RepetitionBound::Kind::Constant ? count.constantMinimum : unboundedCount;
+        return;
+    }
+    resolve(node.repetition.maximum, count.constantMaximum, count.maximumExpression);
+}
+
 void ProgramCompiler::resolveExactCount(NodeIndex index, const RepetitionBound& bound, CountSpecification& count, std::vector<Constraint>& created)
 {
     if (bound.kind == RepetitionBound::Kind::Constant) {
@@ -229,7 +472,7 @@ void ProgramCompiler::resolveExactCount(NodeIndex index, const RepetitionBound& 
         count.constantMaximum = bound.constant;
         return;
     }
-    const ExpressionTree& tree = *bound.expression;
+    const ExpressionTree& tree = expressionTree(bound.expressionIndex);
     if (tree.isConstant()) {
         const Integer value = evaluateConstantCount(tree);
         count.constantMinimum = value;
@@ -247,8 +490,13 @@ void ProgramCompiler::resolveExactCount(NodeIndex index, const RepetitionBound& 
     definition.expression = compileExpression(tree, tree.root);
     definition.countVariable = hidden;
     definition.equation = AffineForm::ofDefinition(hidden, tree, output.variables);
+    definition.definitions.push_back(VariableDefinition{hidden, definition.expression});
     definition.dependencies = definition.expression.dependencies() | maskOf(hidden);
     definition.description = tree.sourceText;
+    if (definition.equation) {
+        definition.linearFact = LinearFact{*definition.equation, LinearRelation::EqualToZero};
+    }
+    definition.position = syntax.node(index).sourceStart;
     created.push_back(std::move(definition));
 }
 
@@ -263,7 +511,7 @@ void ProgramCompiler::resolveRangeBound(NodeIndex index, const RepetitionBound& 
         constantLimit = bound.constant;
         return;
     }
-    const ExpressionTree& tree = *bound.expression;
+    const ExpressionTree& tree = expressionTree(bound.expressionIndex);
     if (tree.isConstant()) {
         constantLimit = evaluateConstantCount(tree);
         return;
@@ -277,6 +525,13 @@ void ProgramCompiler::resolveRangeBound(NodeIndex index, const RepetitionBound& 
     limit.countVariable = count.countVariable;
     limit.dependencies = limit.expression.dependencies() | maskOf(count.countVariable);
     limit.description = tree.sourceText;
+    limit.position = syntax.node(index).sourceStart;
+    if (const auto expressionMinusCount = AffineForm::ofDefinition(count.countVariable, tree, output.variables)) {
+        const auto oriented = isMinimum ? expressionMinusCount->negated() : std::optional<AffineForm>(*expressionMinusCount);
+        if (oriented) {
+            limit.linearFact = LinearFact{*oriented, LinearRelation::AtLeastZero};
+        }
+    }
     (isMinimum ? count.minimumExpression : count.maximumExpression) = static_cast<std::uint32_t>(program.boundExpressions.size());
     program.boundExpressions.push_back(limit.expression);
     created.push_back(std::move(limit));
@@ -284,24 +539,95 @@ void ProgramCompiler::resolveRangeBound(NodeIndex index, const RepetitionBound& 
 
 void ProgramCompiler::buildConditionConstraints(NodeIndex index, bool mandatory)
 {
-    const ExpressionTree& tree = syntax.conditions[syntax.node(index).conditionIndex];
+    const ExpressionTree& tree = expressionTree(syntax.node(index).expressionIndex);
     for (ExpressionNodeIndex conjunct : tree.topLevelConjuncts()) {
         Constraint condition;
         condition.kind = ConstraintKind::Condition;
         condition.expression = compileExpression(tree, conjunct);
         condition.dependencies = condition.expression.dependencies();
+        condition.listDependencies = condition.expression.listDependencies();
         const ExpressionNode& conjunctNode = tree.node(conjunct);
         if (conjunctNode.kind == ExpressionNodeKind::Equal) {
             condition.equation = AffineForm::ofDifference(tree, conjunctNode.operands[0], conjunctNode.operands[1], output.variables);
+            addDefinitionIfSolvable(condition, tree, conjunctNode.operands[0], conjunctNode.operands[1]);
+            addDefinitionIfSolvable(condition, tree, conjunctNode.operands[1], conjunctNode.operands[0]);
         }
         condition.description = std::string(tree.textOf(conjunct));
+        condition.source = tree.source;
+        condition.position = conjunctNode.sourceStart;
+        if (!condition.readsLists()) {
+            condition.linearFact = linearFactOf(tree, conjunct);
+        }
         registerConstraint(index, std::move(condition), mandatory);
     }
 }
 
+std::optional<LinearFact> ProgramCompiler::linearFactOf(const ExpressionTree& tree, ExpressionNodeIndex conjunct) const
+{
+    const ExpressionNode& comparison = tree.node(conjunct);
+    if (comparison.operands.size() != 2) {
+        return std::nullopt;
+    }
+    const ExpressionNodeIndex left = comparison.operands[0];
+    const ExpressionNodeIndex right = comparison.operands[1];
+    const auto difference = [&](ExpressionNodeIndex minuend, ExpressionNodeIndex subtrahend, Integer shift) -> std::optional<AffineForm> {
+        const auto form = AffineForm::ofDifference(tree, minuend, subtrahend, output.variables);
+        return form ? form->shifted(shift) : std::nullopt;
+    };
+    std::optional<AffineForm> form;
+    LinearRelation relation = LinearRelation::AtLeastZero;
+    switch (comparison.kind) {
+    case ExpressionNodeKind::Equal:
+        form = difference(left, right, 0);
+        relation = LinearRelation::EqualToZero;
+        break;
+    case ExpressionNodeKind::NotEqual:
+        form = difference(left, right, 0);
+        relation = LinearRelation::DifferentFromZero;
+        break;
+    case ExpressionNodeKind::Less:
+        form = difference(right, left, -1);
+        break;
+    case ExpressionNodeKind::LessOrEqual:
+        form = difference(right, left, 0);
+        break;
+    case ExpressionNodeKind::Greater:
+        form = difference(left, right, -1);
+        break;
+    case ExpressionNodeKind::GreaterOrEqual:
+        form = difference(left, right, 0);
+        break;
+    default:
+        return std::nullopt;
+    }
+    if (!form) {
+        return std::nullopt;
+    }
+    return LinearFact{*form, relation};
+}
+
+void ProgramCompiler::addDefinitionIfSolvable(Constraint& condition, const ExpressionTree& tree, ExpressionNodeIndex defined, ExpressionNodeIndex value)
+{
+    const ExpressionNode& definedNode = tree.node(defined);
+    if (definedNode.kind != ExpressionNodeKind::Variable) {
+        return;
+    }
+    const VariableIndex variable = *output.variables.find(definedNode.variableName);
+    if (output.variables.isList(variable)) {
+        return;
+    }
+    CompiledExpression definition = compileExpression(tree, value);
+    if ((definition.dependencies() & maskOf(variable)) != 0 || condition.definitionOf(variable) != nullptr) {
+        return;
+    }
+    condition.definitions.push_back(VariableDefinition{variable, std::move(definition)});
+}
+
 void ProgramCompiler::registerConstraint(NodeIndex owner, Constraint constraint, bool mandatory)
 {
-    constraint.activeFromStart = mandatory && constraint.dependencies != 0;
+    constraint.activeFromStart = mandatory && constraint.dependencies != 0 && !constraint.readsLists();
+    constraint.owner = owner;
+    constraint.onMandatoryPath = mandatory;
     const bool activatedAtStart = constraint.activeFromStart;
     const ConstraintIndex added = output.constraints.add(std::move(constraint));
     if (!activatedAtStart) {
@@ -320,7 +646,7 @@ CompiledExpression ProgramCompiler::compileExpression(const ExpressionTree& tree
 
 Integer ProgramCompiler::evaluateConstantCount(const ExpressionTree& tree)
 {
-    const EvaluationResult evaluated = compileExpression(tree, tree.root).evaluate(nullptr);
+    const EvaluationResult evaluated = compileExpression(tree, tree.root).evaluate(VariableValues{});
     if (!evaluated.isValid()) {
         fail(tree.source, tree.sourceOffset, std::format("repetition count cannot be computed: {}", Arithmetic::describe(evaluated.status)));
     }
@@ -330,8 +656,48 @@ Integer ProgramCompiler::evaluateConstantCount(const ExpressionTree& tree)
     return evaluated.value;
 }
 
+void ProgramCompiler::computeSubroutineMinimumLengths()
+{
+    calledGroups.assign(syntax.captureGroupCount + 1, 0);
+    groupStartPcs.assign(syntax.captureGroupCount + 1, 0);
+    subroutineMinimumLengths.assign(syntax.captureGroupCount + 1, saturatedLength);
+    std::vector<NodeIndex> calledNodes(syntax.captureGroupCount + 1, noNode);
+    calledNodes[0] = syntax.patternRoot;
+    for (const auto& [index, mandatory] : reachableNodes) {
+        const PatternNode& node = syntax.node(index);
+        if (node.kind == PatternNodeKind::SubroutineCall) {
+            calledGroups[node.captureGroup] = 1;
+        } else if (node.kind == PatternNodeKind::Group && node.captureGroup != 0) {
+            calledNodes[node.captureGroup] = index;
+        }
+    }
+    for (std::uint32_t round = 0; round <= syntax.captureGroupCount + 1; ++round) {
+        bool lowered = false;
+        for (std::uint32_t group = 0; group <= syntax.captureGroupCount; ++group) {
+            if (calledGroups[group] == 0) {
+                continue;
+            }
+            const std::size_t length = minimumLengthOf(calledNodes[group]);
+            if (length < subroutineMinimumLengths[group]) {
+                subroutineMinimumLengths[group] = length;
+                lowered = true;
+            }
+        }
+        if (!lowered) {
+            return;
+        }
+    }
+}
+
 void ProgramCompiler::emitNode(NodeIndex index)
 {
+    if (index == syntax.patternRoot && calledGroups[0] != 0 && !patternRootStarted) {
+        patternRootStarted = true;
+        groupStartPcs[0] = here();
+        emitNode(index);
+        emit(Instruction{.opcode = Opcode::ReturnIfCalled, .operand = 0}, index);
+        return;
+    }
     const PatternNode& node = syntax.node(index);
     switch (node.kind) {
     case PatternNodeKind::Empty:
@@ -351,13 +717,7 @@ void ProgramCompiler::emitNode(NodeIndex index)
         emitAlternation(index);
         return;
     case PatternNodeKind::Group:
-        if (node.captureGroup != 0) {
-            emit(Instruction{.opcode = Opcode::SaveCapture, .operand = 2 * node.captureGroup}, index);
-        }
-        emitNode(node.children[0]);
-        if (node.captureGroup != 0) {
-            emit(Instruction{.opcode = Opcode::SaveCapture, .operand = 2 * node.captureGroup + 1}, index);
-        }
+        emitGroup(index);
         return;
     case PatternNodeKind::Repetition:
         emitRepetition(index);
@@ -388,7 +748,62 @@ void ProgramCompiler::emitNode(NodeIndex index)
     case PatternNodeKind::Condition:
         emitActivations(index);
         return;
+    case PatternNodeKind::ExpressionReference:
+        emitExpressionReference(index);
+        return;
+    case PatternNodeKind::SubroutineCall:
+        emitSubroutineCall(index);
+        return;
     }
+}
+
+void ProgramCompiler::emitSubroutineCall(NodeIndex index)
+{
+    subroutineCallPcs.push_back(emit(Instruction{.opcode = Opcode::CallSubroutine, .operand = syntax.node(index).captureGroup}, index));
+}
+
+void ProgramCompiler::resolveSubroutineTargets()
+{
+    for (const std::uint32_t pc : subroutineCallPcs) {
+        Instruction& call = program.instructions[pc];
+        call.target = groupStartPcs[call.operand];
+    }
+}
+
+void ProgramCompiler::emitGroup(NodeIndex index)
+{
+    const PatternNode& node = syntax.node(index);
+    if (node.captureGroup == 0) {
+        emitNode(node.children[0]);
+        return;
+    }
+    groupStartPcs[node.captureGroup] = here();
+    emit(Instruction{.opcode = Opcode::SaveCapture, .operand = 2 * node.captureGroup}, index);
+    emitNode(node.children[0]);
+    emit(Instruction{.opcode = Opcode::SaveCapture, .operand = 2 * node.captureGroup + 1}, index);
+    if (const auto variable = output.variables.variableOfCaptureGroup(node.captureGroup)) {
+        emit(Instruction{.opcode = output.variables.isList(*variable) ? Opcode::AppendCapture : Opcode::BindCapture,
+                 .mode = static_cast<std::uint8_t>(output.variables.conversionOf(*variable)),
+                 .operand = node.captureGroup,
+                 .target = *variable},
+            index);
+    }
+    if (calledGroups[node.captureGroup] != 0) {
+        emit(Instruction{.opcode = Opcode::ReturnIfCalled, .operand = node.captureGroup}, index);
+    }
+}
+
+void ProgramCompiler::emitExpressionReference(NodeIndex index)
+{
+    const PatternNode& node = syntax.node(index);
+    const ExpressionTree& tree = expressionTree(node.expressionIndex);
+    program.valueExpressions.push_back(compileExpression(tree, tree.root));
+    program.valueExpressionTexts.push_back(tree.sourceText);
+    output.annotations[index].valueExpression = static_cast<std::uint32_t>(program.valueExpressions.size() - 1);
+    emit(Instruction{.opcode = Opcode::MatchExpression,
+             .mode = static_cast<std::uint8_t>(node.caseInsensitive ? 1 : 0),
+             .operand = static_cast<std::uint32_t>(program.valueExpressions.size() - 1)},
+        index);
 }
 
 void ProgramCompiler::emitLiteral(NodeIndex index)
@@ -499,11 +914,11 @@ void ProgramCompiler::emitLoop(NodeIndex owner, NodeIndex body, std::uint32_t co
         const std::uint32_t split = emit(Instruction{.opcode = lazy ? Opcode::SplitPreferTarget : Opcode::SplitPreferNext}, owner);
         if (bodyIsNullable) {
             const std::uint32_t progressRegister = program.progressRegisterCount++;
-            ++memoUnsafeDepth;
+            memoContextStack.push_back(MemoContextElement{MemoContextKind::MarkProgress, progressRegister});
             emit(Instruction{.opcode = Opcode::ProgressMark, .operand = progressRegister}, owner);
             emitNode(body);
             emit(Instruction{.opcode = Opcode::ProgressCheck, .operand = progressRegister}, owner);
-            --memoUnsafeDepth;
+            memoContextStack.pop_back();
         } else {
             emitNode(body);
         }
@@ -514,11 +929,11 @@ void ProgramCompiler::emitLoop(NodeIndex owner, NodeIndex body, std::uint32_t co
         const std::uint32_t head = emit(Instruction{.opcode = lazy ? Opcode::SplitPreferTarget : Opcode::SplitPreferNext}, owner);
         if (bodyIsNullable) {
             const std::uint32_t progressRegister = program.progressRegisterCount++;
-            ++memoUnsafeDepth;
+            memoContextStack.push_back(MemoContextElement{MemoContextKind::MarkProgress, progressRegister});
             emit(Instruction{.opcode = Opcode::ProgressMark, .operand = progressRegister}, owner);
             emitNode(body);
             emit(Instruction{.opcode = Opcode::ProgressCheck, .operand = progressRegister}, owner);
-            --memoUnsafeDepth;
+            memoContextStack.pop_back();
         } else {
             emitNode(body);
         }
@@ -535,12 +950,15 @@ void ProgramCompiler::emitLoop(NodeIndex owner, NodeIndex body, std::uint32_t co
     const std::uint32_t loop = program.loopCount++;
     const auto modeFlag = static_cast<std::uint8_t>(mode);
     emit(Instruction{.opcode = Opcode::LoopStart, .operand = loop}, owner);
+    const Integer counterSaturation = count.constantMaximum == unboundedCount ? count.constantMinimum : unboundedCount;
+    memoContextStack.push_back(MemoContextElement{MemoContextKind::LoopCounter, loop, counterSaturation});
     const std::uint32_t check = emit(Instruction{.opcode = Opcode::LoopCheck, .mode = modeFlag, .operand = loop, .countIndex = countIndex}, owner);
-    ++memoUnsafeDepth;
+    memoContextStack.push_back(MemoContextElement{MemoContextKind::IterationProgress, loop});
     emit(Instruction{.opcode = Opcode::LoopIterationBegin, .operand = loop}, owner);
     emitNode(body);
     emit(Instruction{.opcode = Opcode::LoopIterationEnd, .operand = loop, .countIndex = countIndex, .target = check}, owner);
-    --memoUnsafeDepth;
+    memoContextStack.pop_back();
+    memoContextStack.pop_back();
     program.instructions[check].target = here();
     emit(Instruction{.opcode = Opcode::LoopExit, .operand = loop, .countIndex = countIndex}, owner);
 }
@@ -571,7 +989,18 @@ std::uint32_t ProgramCompiler::emit(Instruction instruction, NodeIndex source)
     program.instructions.push_back(instruction);
     program.sourceNodes.push_back(source);
     instructionIsMemoUnsafe.push_back(memoUnsafeDepth > 0 ? 1 : 0);
+    program.memoContextOfInstruction.push_back(internMemoContext());
     return static_cast<std::uint32_t>(program.instructions.size() - 1);
+}
+
+std::uint32_t ProgramCompiler::internMemoContext()
+{
+    const auto existing = std::ranges::find(program.memoContexts, memoContextStack);
+    if (existing != program.memoContexts.end()) {
+        return static_cast<std::uint32_t>(existing - program.memoContexts.begin());
+    }
+    program.memoContexts.push_back(memoContextStack);
+    return static_cast<std::uint32_t>(program.memoContexts.size() - 1);
 }
 
 std::uint32_t ProgramCompiler::here() const
@@ -602,7 +1031,7 @@ std::uint32_t ProgramCompiler::internLiteral(std::string literal)
 void ProgramCompiler::assignMemoSlots()
 {
     program.memoSlots.assign(program.instructions.size(), noMemoSlot);
-    program.memoizationAllowed = !usesVariables && !usesBackReferences;
+    program.memoizationAllowed = !usesVariables && !usesBackReferences && !usesRecursion;
     if (!program.memoizationAllowed) {
         return;
     }
@@ -611,17 +1040,22 @@ void ProgramCompiler::assignMemoSlots()
         if (!isMemoPoint(opcode) || instructionIsMemoUnsafe[pc] != 0) {
             continue;
         }
-        program.memoSlots[pc] = program.memoSlotCount;
         const bool tracksContinuations = opcode == Opcode::RepeatByteSet || opcode == Opcode::RepeatLiteral;
-        program.memoSlotCount += tracksContinuations ? 2 : 1;
+        std::uint32_t& slotCount = program.memoContextOfInstruction[pc] == 0 ? program.memoSlotCount : program.contextualMemoSlotCount;
+        program.memoSlots[pc] = slotCount;
+        slotCount += tracksContinuations ? 2 : 1;
     }
-    program.memoizationAllowed = program.memoSlotCount > 0;
+    program.memoizationAllowed = program.memoSlotCount + program.contextualMemoSlotCount > 0;
 }
 
 std::optional<NodeIndex> ProgramCompiler::optionalRepetitionWrapping(NodeIndex body) const
 {
     NodeIndex current = body;
     while (syntax.node(current).kind == PatternNodeKind::Group) {
+        const std::uint32_t group = syntax.node(current).captureGroup;
+        if (group != 0 && calledGroups[group] != 0) {
+            return std::nullopt;
+        }
         current = syntax.node(current).children[0];
     }
     const PatternNode& node = syntax.node(current);
@@ -665,6 +1099,11 @@ std::optional<ProgramCompiler::RepeatableLiteral> ProgramCompiler::repeatableLit
     if (node.kind != PatternNodeKind::Group) {
         return std::nullopt;
     }
+    const bool groupHasSideEffects = node.captureGroup != 0
+        && (output.variables.variableOfCaptureGroup(node.captureGroup).has_value() || (!calledGroups.empty() && calledGroups[node.captureGroup] != 0));
+    if (groupHasSideEffects) {
+        return std::nullopt;
+    }
     const PatternNode& inner = syntax.node(node.children[0]);
     if (inner.kind != PatternNodeKind::Literal || inner.caseInsensitive) {
         return std::nullopt;
@@ -706,6 +1145,8 @@ std::size_t ProgramCompiler::minimumLengthOf(NodeIndex index) const
         const CountSpecification& count = program.counts[*output.annotations[index].countIndex];
         return saturatingMultiply(static_cast<std::size_t>(count.constantMinimum), minimumLengthOf(node.children[0]));
     }
+    case PatternNodeKind::SubroutineCall:
+        return subroutineMinimumLengths.empty() ? 0 : subroutineMinimumLengths[node.captureGroup];
     default:
         return 0;
     }
@@ -753,6 +1194,8 @@ std::optional<std::size_t> ProgramCompiler::maximumLengthOf(NodeIndex index) con
         return product;
     }
     case PatternNodeKind::BackReference:
+    case PatternNodeKind::ExpressionReference:
+    case PatternNodeKind::SubroutineCall:
         return std::nullopt;
     default:
         return 0;
@@ -799,6 +1242,8 @@ ProgramCompiler::FirstBytes ProgramCompiler::firstBytesOf(NodeIndex index) const
         return bodyFirst;
     }
     case PatternNodeKind::BackReference:
+    case PatternNodeKind::ExpressionReference:
+    case PatternNodeKind::SubroutineCall:
         return FirstBytes{ByteSet::everyByte(), true};
     default:
         return FirstBytes{ByteSet{}, true};
@@ -821,10 +1266,29 @@ void ProgramCompiler::flattenLeadingElements(NodeIndex index, std::vector<NodeIn
     elements.push_back(index);
 }
 
+bool ProgramCompiler::canRepeatMoreThanOnce(NodeIndex repetition) const
+{
+    const CountSpecification& count = program.counts[*output.annotations[repetition].countIndex];
+    return count.constantMaximum > 1;
+}
+
+bool ProgramCompiler::containsChoice(NodeIndex index) const
+{
+    const PatternNode& node = syntax.node(index);
+    if (node.kind == PatternNodeKind::Repetition || node.kind == PatternNodeKind::Alternation) {
+        return true;
+    }
+    return std::ranges::any_of(node.children, [this](NodeIndex child) { return containsChoice(child); });
+}
+
 void ProgramCompiler::analyze()
 {
     for (const auto& [index, mandatory] : reachableNodes) {
         output.annotations[index].minimumLength = minimumLengthOf(index);
+        const PatternNode& node = syntax.node(index);
+        if (node.kind == PatternNodeKind::Repetition && canRepeatMoreThanOnce(index) && containsChoice(node.children[0])) {
+            output.analysis.hasAmbiguousLoops = true;
+        }
     }
     PatternAnalysis& analysis = output.analysis;
     analysis.minimumLength = minimumLengthOf(syntax.root);

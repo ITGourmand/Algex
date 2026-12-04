@@ -3,8 +3,35 @@
 #include "Algex/CompiledPattern.hpp"
 
 #include <algorithm>
+#include <format>
 
 namespace Algex {
+
+std::string VariableValue::describeValue() const
+{
+    if (holdsInteger()) {
+        return std::to_string(integer());
+    }
+    if (holdsText()) {
+        return quoteForDisplay(text());
+    }
+    std::string elements;
+    if (holdsIntegerList()) {
+        for (const Integer element : integerList()) {
+            elements += std::format("{}{}", elements.empty() ? "" : ", ", element);
+        }
+    } else {
+        for (const std::string& element : textList()) {
+            elements += std::format("{}{}", elements.empty() ? "" : ", ", quoteForDisplay(element));
+        }
+    }
+    return std::format("[{}]", elements);
+}
+
+std::string VariableValue::describe() const
+{
+    return std::format("{} = {}", name, describeValue());
+}
 
 Match::Match(std::string_view subject, std::vector<std::size_t> captureSlots, std::vector<VariableValue> variables, std::shared_ptr<const CompiledPattern> pattern)
     : subject(subject)
@@ -49,10 +76,31 @@ std::optional<std::string_view> Match::group(std::string_view name) const
 std::optional<Integer> Match::variable(std::string_view name) const
 {
     const auto found = std::ranges::find(variableValues, name, &VariableValue::name);
-    if (found == variableValues.end()) {
+    if (found == variableValues.end() || !found->holdsInteger()) {
         return std::nullopt;
     }
-    return found->value;
+    return found->integer();
+}
+
+const std::vector<Integer>* Match::integerListVariable(std::string_view name) const
+{
+    const auto found = std::ranges::find(variableValues, name, &VariableValue::name);
+    return found != variableValues.end() && found->holdsIntegerList() ? &found->integerList() : nullptr;
+}
+
+const std::vector<std::string>* Match::textListVariable(std::string_view name) const
+{
+    const auto found = std::ranges::find(variableValues, name, &VariableValue::name);
+    return found != variableValues.end() && found->holdsTextList() ? &found->textList() : nullptr;
+}
+
+std::optional<std::string_view> Match::textVariable(std::string_view name) const
+{
+    const auto found = std::ranges::find(variableValues, name, &VariableValue::name);
+    if (found == variableValues.end() || !found->holdsText()) {
+        return std::nullopt;
+    }
+    return found->text();
 }
 
 }

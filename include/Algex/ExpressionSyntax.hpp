@@ -13,8 +13,10 @@ namespace Algex {
 enum class ExpressionNodeKind : unsigned char {
     IntegerLiteral,
     BooleanLiteral,
+    TextLiteral,
     Variable,
     Negation,
+    UnaryPlus,
     LogicalNot,
     Addition,
     Subtraction,
@@ -31,6 +33,8 @@ enum class ExpressionNodeKind : unsigned char {
     LogicalAnd,
     LogicalOr,
     FunctionCall,
+    ListElement,
+    ListDeclaration,
 };
 
 enum class ExpressionFunction : unsigned char {
@@ -39,21 +43,39 @@ enum class ExpressionFunction : unsigned char {
     Absolute,
     GreatestCommonDivisor,
     IsPrime,
+    Length,
+    Upper,
+    Lower,
+    Reverse,
+    ToInteger,
+    ToText,
+    ToHexadecimalText,
+    Substring,
+    Contains,
+    StartsWith,
+    EndsWith,
+    Count,
+    Sum,
 };
 
 enum class ValueKind : unsigned char {
+    Unknown,
     Integer,
     Boolean,
+    Text,
+    IntegerList,
+    TextList,
 };
 
 using ExpressionNodeIndex = std::uint32_t;
 
 struct ExpressionNode {
     ExpressionNodeKind kind = ExpressionNodeKind::IntegerLiteral;
-    ValueKind valueKind = ValueKind::Integer;
+    ValueKind valueKind = ValueKind::Unknown;
     ExpressionFunction function = ExpressionFunction::Minimum;
     Integer literal = 0;
     std::string variableName;
+    std::string textLiteral;
     std::vector<ExpressionNodeIndex> operands;
     std::size_t sourceStart = 0;
     std::size_t sourceEnd = 0;
@@ -72,23 +94,30 @@ struct ExpressionTree {
     [[nodiscard]] std::vector<std::string> variableNames() const;
     [[nodiscard]] std::vector<ExpressionNodeIndex> topLevelConjuncts() const;
     [[nodiscard]] bool isSingleVariable() const;
+    [[nodiscard]] bool isListDeclaration() const { return rootNode().kind == ExpressionNodeKind::ListDeclaration; }
     [[nodiscard]] bool isConstant() const;
 };
+
+struct FunctionSignature {
+    std::string_view name;
+    ExpressionFunction function;
+    std::size_t minimumArity;
+    std::size_t maximumArity;
+};
+
+[[nodiscard]] const FunctionSignature& signatureOf(ExpressionFunction function);
 
 class ExpressionParser {
 public:
     ExpressionParser(std::string_view text, std::size_t startPosition, ErrorSource source);
 
-    [[nodiscard]] std::expected<ExpressionTree, CompileError> parseIntegerExpression();
-    [[nodiscard]] std::expected<ExpressionTree, CompileError> parseCondition();
+    [[nodiscard]] std::expected<ExpressionTree, CompileError> parse();
     [[nodiscard]] std::size_t endPosition() const { return position; }
 
 private:
     struct ParseFailure {
         CompileError error;
     };
-
-    std::expected<ExpressionTree, CompileError> parseExpecting(ValueKind expectedKind);
 
     ExpressionNodeIndex parseDisjunction();
     ExpressionNodeIndex parseConjunction();
@@ -100,11 +129,13 @@ private:
     ExpressionNodeIndex parsePower();
     ExpressionNodeIndex parsePrimary();
     ExpressionNodeIndex parseFunctionCall(std::string_view name, std::size_t nameStart);
+    ExpressionNodeIndex parseListAccess(std::string_view name, std::size_t nameStart);
     ExpressionNodeIndex parseNumber();
+    ExpressionNodeIndex parseTextLiteral();
 
     ExpressionNodeIndex addNode(ExpressionNode node);
-    ExpressionNodeIndex combine(ExpressionNodeKind kind, ValueKind resultKind, ExpressionNodeIndex left, ExpressionNodeIndex right);
-    void requireKind(ExpressionNodeIndex operand, ValueKind expectedKind, std::string_view context) const;
+    ExpressionNodeIndex combine(ExpressionNodeKind kind, ExpressionNodeIndex left, ExpressionNodeIndex right);
+    ExpressionNodeIndex wrap(ExpressionNodeKind kind, ExpressionNodeIndex operand, std::size_t start);
 
     void skipWhitespace();
     [[nodiscard]] bool atEnd() const { return position >= text.size(); }

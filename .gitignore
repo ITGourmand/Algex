@@ -2,3 +2,5 @@
 .direnv/
 dist/
 gmon.out
+__pycache__/
+.pytest_cache/

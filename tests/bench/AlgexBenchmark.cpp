@@ -105,6 +105,23 @@ int main()
     csv.insert(csv.size() / 2, "extra,");
     report("same file, one faulty line", "Algex", measure([&] { return static_cast<std::size_t>(columns->matchesWhole(csv)); }), csv.size());
 
+    std::println("\nCaptures and lists: a stream of netstrings (?<n>\\d+):.{{n}},");
+    std::string netstrings;
+    for (std::size_t index = 0; index < 200'000; ++index) {
+        const std::string payload(index % 40, static_cast<char>('a' + index % 26));
+        netstrings += std::format("{}:{},", payload.size(), payload);
+    }
+    const auto netstring = Pattern::compile(R"((?<n>\d+):.{n},)");
+    report("200,000 netstrings, findAll", "Algex", measure([&] { return netstring->findAll(netstrings).size(); }), netstrings.size());
+    const auto netstringList = Pattern::compile(R"((?:(?<n[]>\d+):.{n},)*)");
+    report("the same stream as one list, matchesWhole", "Algex", measure([&] { return static_cast<std::size_t>(netstringList->matchesWhole(netstrings)); }), netstrings.size());
+    const auto mirrored = Pattern::compile(R"((?<w>[a-z]+)-\k{reverse(w)})");
+    std::string words;
+    for (std::size_t index = 0; index < 100'000; ++index) {
+        words += index % 2 == 0 ? "stressed-desserts " : "abcdef-fedcbx ";
+    }
+    report("100,000 words, \\k{reverse(w)}, findAll", "Algex", measure([&] { return mirrored->findAll(words).size(); }), words.size());
+
     std::println("\nGeneration: 1000 examples of [a-z]{{3}}\\d{{2}}");
     const auto identifiers = Pattern::compile(R"([a-z]{3}\d{2})");
     report("1000 examples", "Algex", measure([&] { return identifiers->generateExamples({.count = 1000, .maximumLength = 5}).size(); }), 0);

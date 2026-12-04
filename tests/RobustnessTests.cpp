@@ -23,11 +23,12 @@ private:
     std::mt19937_64 engine;
 };
 
-constexpr std::array<std::string_view, 74> syntaxFragments{
+constexpr std::array<std::string_view, 86> syntaxFragments{
     "a", "b", "c", "(", ")", "(?:", "(?=", "(?!", "(?<=", "(?<!", "(?>", "(?<g>", "\\k<g>", "\\1", "\\2", "|", "*", "+", "?", "*?", "+?", "{",
     "}", ",", "{2}", "{n}", "{m}", "{n,m}", "{2*n}", "{n+1}", "{,n}", "{n,}", "[", "]", "[a-c]", "[^a]", "^", "$", "\\b", "\\B", ".", "\\d",
     "\\w", "\\s", "\\", "\\x4", "\\x41", "(?i)", "(?x)", "(?{", "n", "m", " == ", "+", "*", "/", "%", "^", "(", ")", "isPrime(", "min(", "1",
-    "0", "-", ">", "<=", "and", "or", "!", "})", "#", "\n", "\xff",
+    "0", "-", ">", "<=", "and", "or", "!", "})", "#", "\n", "\xff", "(?<n>", "(?<w>", "(?<n:int>", "(?<w:str>", "(?<x:hex>", "\\k{", "\\k{w}",
+    "\\k{n}", "w", "\"a\"", "reverse(", "len(",
 };
 
 std::string randomSubject(RandomSource& random, std::size_t maximumLength)
@@ -49,7 +50,8 @@ std::string randomCount(RandomSource& random)
 std::string randomAlgebraicNode(RandomSource& random, int depth)
 {
     constexpr std::array<std::string_view, 5> conditions{"(?{ n >= 1 })", "(?{ n == m })", "(?{ p == n + m })", "(?{ (n + m) % 2 == 0 })", "(?{ isPrime(n) })"};
-    switch (random.below(depth > 0 ? 7 : 3)) {
+    constexpr std::array<std::string_view, 6> captures{"(?<w>[ab]+)", "(?<n>1{1,2})", "\\k{w}", "\\k{reverse(w)}", "\\k{n + 1}", "(?{ len(w) <= n })"};
+    switch (random.below(depth > 0 ? 8 : 3)) {
     case 0:
         return std::string(1, "ab"[random.below(2)]) + randomCount(random);
     case 1:
@@ -62,6 +64,8 @@ std::string randomAlgebraicNode(RandomSource& random, int depth)
         return "(?:" + randomAlgebraicNode(random, depth - 1) + "|" + randomAlgebraicNode(random, depth - 1) + ")";
     case 5:
         return std::string(conditions[random.below(conditions.size())]);
+    case 6:
+        return std::string(captures[random.below(captures.size())]);
     default:
         return randomAlgebraicNode(random, depth - 1) + randomAlgebraicNode(random, depth - 1);
     }

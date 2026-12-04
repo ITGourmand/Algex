@@ -40,7 +40,7 @@ Output
   -o, --only-matching         print only the matching parts
   -n, --line-number           prefix each line with its number
   -c, --count                 print only the number of matching lines
-  -V, --show-variables        print the variables measured by each match
+  -V, --show-variables        print the variables measured or read by each match
       --color                 highlight the matches
 
 Tools
@@ -50,6 +50,8 @@ Tools
       --max-length L          maximum length of the examples (default 24)
       --seed S                generation seed (default 1)
       --disassemble           print the compiled program
+      --check                 only analyze the pattern: contradictory conditions, variables measured too late
+      --no-warnings           do not print the warnings of the analysis on stderr
       --version               print the version
   -h, --help                  print this help
 
@@ -80,6 +82,8 @@ struct CommandLine {
     bool showVariables = false;
     bool color = false;
     bool disassembleProgram = false;
+    bool checkOnly = false;
+    bool printWarnings = true;
     bool helpRequested = false;
     bool versionRequested = false;
     std::optional<std::string> explainText;
@@ -147,6 +151,8 @@ constexpr std::array optionSpecifications{
     OptionSpecification{'\0', "max-length", true},
     OptionSpecification{'\0', "seed", true},
     OptionSpecification{'\0', "disassemble", false},
+    OptionSpecification{'\0', "check", false},
+    OptionSpecification{'\0', "no-warnings", false},
     OptionSpecification{'\0', "version", false},
     OptionSpecification{'h', "help", false},
 };
@@ -175,6 +181,10 @@ std::expected<void, std::string> applyOption(CommandLine& commandLine, std::stri
         commandLine.color = true;
     } else if (option == "disassemble") {
         commandLine.disassembleProgram = true;
+    } else if (option == "check") {
+        commandLine.checkOnly = true;
+    } else if (option == "no-warnings") {
+        commandLine.printWarnings = false;
     } else if (option == "help") {
         commandLine.helpRequested = true;
     } else if (option == "version") {
@@ -285,11 +295,24 @@ std::optional<std::string> readWholeFile(const std::string& path)
     return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
 }
 
+int checkPattern(const Algex::Pattern& pattern, const CommandLine& commandLine)
+{
+    const std::vector<Algex::Diagnostic>& diagnostics = pattern.diagnostics();
+    for (const Algex::Diagnostic& diagnostic : diagnostics) {
+        std::println("{}", diagnostic.describe(commandLine.patternText, commandLine.conditionText));
+    }
+    const bool hasWarning = std::ranges::any_of(diagnostics, [](const Algex::Diagnostic& diagnostic) { return diagnostic.severity == Algex::DiagnosticSeverity::Warning; });
+    if (diagnostics.empty()) {
+        std::println("no problem found");
+    }
+    return hasWarning ? 1 : 0;
+}
+
 std::string describeVariables(const Algex::Match& match)
 {
     std::string description;
     for (const Algex::VariableValue& variable : match.variables()) {
-        description += std::format("{}{}={}", description.empty() ? "" : " ", variable.name, variable.value);
+        description += std::format("{}{}={}", description.empty() ? "" : " ", variable.name, variable.describeValue());
     }
     return std::format("{{{}}}", description);
 }
@@ -460,6 +483,16 @@ int main(int argumentCount, char** arguments)
     if (!pattern) {
         std::println(stderr, "{}", pattern.error().describe(commandLine->patternText, commandLine->conditionText));
         return 2;
+    }
+    if (commandLine->checkOnly) {
+        return checkPattern(*pattern, *commandLine);
+    }
+    if (commandLine->printWarnings) {
+        for (const Algex::Diagnostic& diagnostic : pattern->diagnostics()) {
+            if (diagnostic.severity == Algex::DiagnosticSeverity::Warning) {
+                std::println(stderr, "{}", diagnostic.describe(commandLine->patternText, commandLine->conditionText));
+            }
+        }
     }
     const bool toolsOnly = commandLine->disassembleProgram || commandLine->explainText || commandLine->exampleCount || commandLine->counterExampleCount;
     if (toolsOnly) {

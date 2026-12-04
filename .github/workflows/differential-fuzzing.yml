@@ -1,7 +1,8 @@
-name: Differential fuzzing (V8)
+name: Differential fuzzing (V8, PCRE2)
 
 # Generates a fresh random corpus of regexes with the ECMAScript engine of Node (V8) and checks that Algex finds
 # exactly the same matches (the committed corpus of the tests is a fixed sample; this one changes every run).
+# A second job compares recursive patterns ((?&name), (?R), backreferences) with PCRE2.
 # A failure prints the seed and keeps the corpus as an artifact; to replay it locally:
 #
 #   node tests/tools/GenerateEcmaScriptCorpus.mjs --seed <seed> --count 30000 --depth <depth> > corpus.tsv
@@ -56,3 +57,25 @@ jobs:
         with:
           name: failing-corpus-depth-${{ matrix.depth }}
           path: corpus.tsv
+
+  recursion:
+    name: Recursion against PCRE2
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-toolchain
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pcre2
+      - run: make -j"$(nproc)" library CC=g++-14 TARGET_OS=linux
+      - run: g++-14 -std=gnu++26 -O2 -Iinclude tests/tools/differential/MatchDriver.cpp .build/linux/bin/libAlgex.a -o match-driver
+      - name: Compare Algex with PCRE2
+        env:
+          SEED: ${{ inputs.seed }}
+        run: |
+          set -o pipefail
+          seed=${SEED:-$(( (RANDOM << 15) | RANDOM ))}
+          for offset in 0 1 2; do
+            python3 tests/tools/differential/CompareWithPcre2.py --driver ./match-driver --seed $(( seed + offset )) --count 3000 | tail -20 | tee -a "$GITHUB_STEP_SUMMARY"
+          done

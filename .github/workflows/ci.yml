@@ -16,35 +16,89 @@ permissions:
 jobs:
   # ---------------------------------------------------------------------------------------------------------------
   # The whole test suite (conformance table, ECMAScript corpus, algebra, brute-force differential, explanations,
-  # generation, catastrophic-backtracking guards), with the optimized build and under ASan + UBSan.
+  # generation, catastrophic-backtracking guards), with the optimized build, under ASan + UBSan, and with the two
+  # engine variants that force the lazy DFA on every call or the memo from the first backtrack.
   linux:
     name: Linux tests (${{ matrix.flavor }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        flavor: [optimized, sanitizers]
+        flavor: [optimized, sanitizers, always-dfa, eager-memo]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-toolchain
       - name: make test
         env:
           SANITIZE: ${{ matrix.flavor == 'sanitizers' && '1' || '' }}
-        run: make -j"$(nproc)" test CC=g++-14 SANITIZE="$SANITIZE"
+          VARIANT: ${{ (matrix.flavor == 'always-dfa' || matrix.flavor == 'eager-memo') && matrix.flavor || '' }}
+        run: make -j"$(nproc)" TARGET_OS=linux test CC=g++-14 SANITIZE="$SANITIZE" VARIANT="$VARIANT"
       - name: The command line tool works
         if: matrix.flavor == 'optimized'
         run: |
           make -j"$(nproc)" linux CC=g++-14
           algex=.build/linux/bin/algex
+          if ldd "$algex" > /dev/null 2>&1; then echo "::error::algex is dynamically linked"; exit 1; fi
           "$algex" --version
           "$algex" 'a{n}b{m}a{p}' --where 'p == n + m' --explain aaabbbaaaaaa
           printf 'a,b,c\nd,e,f\ng,h\n' > columns.txt
           test "$("$algex" -x '((\w+),){c}\w+' -c columns.txt)" = 3
           test "$("$algex" -x '(\w+,){2}\w+' -c columns.txt)" = 2
           "$algex" 'a{n}b{n}c{n}' -g 3
+          test "$(printf '5:hello,3:abc,\n' | "$algex" -o -V '(?<n>\d+):.{n},' | wc -l)" = 2
+          "$algex" '(?<a>\d+)\+(?<b>\d+)=(?<c>\d+)' --where 'c == a + b' --explain 12+30=42
+          test "$("$algex" -x '(?<w>[a-z]+)-\k{reverse(w)}' -c <<< 'abc-cba')" = 1
+          test "$(printf '5:hello,3:abc,\n' | "$algex" -x -c '(?:(?<n[]>\d+):.{n},)*')" = 1
+          test "$(printf '(a(b)c)\n(()\n' | "$algex" -x -c '\((?:[^()]|(?R))*\)')" = 1
+          "$algex" --check 'a{n}b{m}a{p}' --where 'p == n + m'
+          if "$algex" --check 'a{n}b{m}a{p}' --where 'p == n + m and p < n'; then echo "::error::the contradiction was not found"; exit 1; fi
 
-  # The exact toolchain of flake.nix / flake.lock, the one of the development machine: native tests and the MinGW
-  # cross-compilation of the Windows executable.
+  # ---------------------------------------------------------------------------------------------------------------
+  # export/PYTHON: the nanobind module built by the Makefile, then installed by pip (scikit-build-core + CMake), with
+  # the oldest and the newest supported Python.
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-toolchain
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install nanobind pytest
+      - name: make python-test
+        run: make -j"$(nproc)" python-test CC=g++-14
+      - name: pip install, then the tests against the installed package
+        run: |
+          CXX=g++-14 python -m pip install ./export/PYTHON
+          cd "$RUNNER_TEMP" && python -m pytest -q "$GITHUB_WORKSPACE/export/PYTHON/tests"
+
+  # export/WEB: the Emscripten build, its JavaScript API tested under Node, and the playground as an artifact.
+  web:
+    name: WebAssembly (Emscripten)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+      - name: make web-test
+        run: make -j"$(nproc)" web-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: algex-playground
+          path: .build/web/bin
+          if-no-files-found: error
+
+  # The exact toolchain of flake.nix / flake.lock, the one of the development machine: "make all" (Linux, Windows,
+  # Python, WebAssembly), then "make test", which runs every suite, the Windows one through Wine.
   nix:
     name: Nix toolchain (flake.lock)
     runs-on: ubuntu-24.04
@@ -52,12 +106,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
+      - name: make all
+        run: |
+          nix develop --command make -j"$(nproc)" all
+          file .build/linux/bin/algex .build/windows/bin/algex.exe
       - name: make test
         run: nix develop --command make -j"$(nproc)" test
-      - name: make windows (cross-compiled)
-        run: |
-          nix develop --command make -j"$(nproc)" windows
-          file .build/windows/bin/algex.exe
 
   # ---------------------------------------------------------------------------------------------------------------
   # Windows: native build with the current GCC of MSYS2 (UCRT64), then the whole test suite and the tool run on a real
@@ -88,6 +142,7 @@ jobs:
           "$algex" 'a{n}b{m}a{p}' --where 'p == n + m' --explain aaabbbaaaaaa
           printf 'a,b,c\nd,e,f\ng,h\n' > columns.txt
           test "$("$algex" -x '((\w+),){c}\w+' -c columns.txt | tr -d '\r')" = 3
+          test "$(printf '5:hello,3:abc,\n' | "$algex" -o '(?<n>\d+):.{n},' | tr -d '\r' | wc -l)" = 2
       - name: Only system DLLs are needed
         run: |
           objdump -p .build/windows/bin/algex.exe | grep "DLL Name"

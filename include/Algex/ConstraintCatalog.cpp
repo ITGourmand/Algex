@@ -1,10 +1,13 @@
 #include "Algex/ConstraintCatalog.hpp"
 
+#include <algorithm>
+
 namespace Algex {
 
-EvaluationResult Constraint::check(const Integer* variableValues) const
+EvaluationResult Constraint::check(VariableValues values) const
 {
-    const EvaluationResult evaluated = expression.evaluate(variableValues);
+    const Integer* variableValues = values.integers;
+    const EvaluationResult evaluated = expression.evaluate(values);
     if (!evaluated.isValid()) {
         return evaluated;
     }
@@ -24,6 +27,12 @@ EvaluationResult Constraint::check(const Integer* variableValues) const
         break;
     }
     return EvaluationResult{EvaluationStatus::Valid, holds ? 1 : 0};
+}
+
+const VariableDefinition* Constraint::definitionOf(VariableIndex variable) const
+{
+    const auto found = std::ranges::find(definitions, variable, &VariableDefinition::variable);
+    return found == definitions.end() ? nullptr : &*found;
 }
 
 ConstraintIndex ConstraintCatalog::add(Constraint constraint)

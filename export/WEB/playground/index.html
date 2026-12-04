@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Algex playground</title>
+    <meta name="description" content="Try Algex in your browser: regular expressions with algebraic variables, typed captures and conditions.">
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="playground.css">
+    <script type="module" src="playground.mjs"></script>
+</head>
+<body>
+    <header class="masthead">
+        <h1 class="wordmark">Algex <span class="wordmark-formula" aria-hidden="true"><var>a</var><sup><var>n</var></sup><var>b</var><sup><var>n</var></sup><var>c</var><sup><var>n</var></sup></span></h1>
+        <p class="masthead-subtitle">Regular expressions that can count, read numbers and check conditions.</p>
+        <div class="masthead-actions">
+            <label class="preset-label" for="preset">Example</label>
+            <select id="preset"></select>
+            <button type="button" id="copy-link">Copy link</button>
+            <span id="version" class="version"></span>
+        </div>
+    </header>
+
+    <main>
+        <section class="definition" aria-label="Pattern">
+            <div class="pattern-row">
+                <span class="delimiter" aria-hidden="true">/</span>
+                <div class="overlay-field pattern-field">
+                    <div class="overlay-view" id="pattern-view" aria-hidden="true"></div>
+                    <textarea id="pattern" rows="1" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Pattern"></textarea>
+                </div>
+                <span class="delimiter" aria-hidden="true">/</span>
+                <div class="flags" role="group" aria-label="Options">
+                    <button type="button" data-flag="i" aria-pressed="false" title="Ignore case (ASCII)">i</button>
+                    <button type="button" data-flag="m" aria-pressed="false" title="Multiline: ^ and $ also match at line breaks">m</button>
+                    <button type="button" data-flag="s" aria-pressed="false" title="Dot also matches a line break">s</button>
+                    <button type="button" data-flag="x" aria-pressed="false" title="Extended: whitespace is ignored and # starts a comment">x</button>
+                </div>
+            </div>
+            <div class="where-row">
+                <label for="where">where</label>
+                <textarea id="where" rows="1" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="an optional condition, for example p == n + m"></textarea>
+            </div>
+            <div id="status" class="status" role="status" aria-live="polite">Loading the engine…</div>
+        </section>
+
+        <div class="workspace">
+            <section class="subject" aria-label="Text">
+                <label class="section-label" for="text">Text</label>
+                <div class="overlay-field text-field">
+                    <div class="overlay-view" id="text-view" aria-hidden="true"></div>
+                    <textarea id="text" rows="14" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Type or paste the text to search"></textarea>
+                </div>
+            </section>
+
+            <section class="results" aria-label="Results">
+                <div class="tabs" role="tablist" aria-label="Results">
+                    <button type="button" role="tab" id="tab-matches" data-mode="matches" aria-controls="panel" aria-selected="true">Matches</button>
+                    <button type="button" role="tab" id="tab-lines" data-mode="lines" aria-controls="panel" aria-selected="false">Lines</button>
+                    <button type="button" role="tab" id="tab-examples" data-mode="examples" aria-controls="panel" aria-selected="false">Examples</button>
+                    <button type="button" role="tab" id="tab-program" data-mode="program" aria-controls="panel" aria-selected="false">Program</button>
+                </div>
+                <div id="panel" class="panel" role="tabpanel" aria-labelledby="tab-matches"></div>
+            </section>
+        </div>
+    </main>
+
+    <footer class="colophon">
+        <p>Everything runs in your browser, compiled to WebAssembly. Algex reads bytes: on accented letters or emoji, <code>.</code> matches one byte of the character, and <code>.{n}</code> counts bytes.</p>
+    </footer>
+</body>
+</html>

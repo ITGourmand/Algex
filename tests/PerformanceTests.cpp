@@ -47,3 +47,14 @@ ALGEX_TEST(Performance, GreedyDotStarIsASingleChoicePoint)
     const auto match = Pattern::compile("^(.*)=(\\w+)$")->matchWhole(line, MatchLimits{.maximumBacktracks = 16});
     expectTrue(match.has_value() && match->group(2) == "end", "`.*` backs off in one step thanks to the byte count");
 }
+
+ALGEX_TEST(Performance, CountedLoopsOverEmptyableBodiesAreMemoized)
+{
+    const std::string text = "abbbaaba" + std::string(3000, 'a');
+    for (const std::string_view patternText : {"(?:(?:a{0,2}b*|[ab]?){1,2}|b)+c", "(?:(?:(?:a|bb){0,2}(?:a{0,2}b*|[ab]?){1,2}|b)+)c", "(?:(?:a|b?){2,3})*c"}) {
+        bool found = true;
+        const bool finished = searchWithinBudget(patternText, text, found);
+        expectTrue(finished, std::format("/{}/ stays within budget: memo keys include the loop counters", patternText));
+        expectTrue(!found, std::format("/{}/ does not match", patternText));
+    }
+}

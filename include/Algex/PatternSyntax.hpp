@@ -4,6 +4,7 @@
 #include "Algex/ByteSet.hpp"
 #include "Algex/CompileError.hpp"
 #include "Algex/ExpressionSyntax.hpp"
+#include "Algex/VariableTable.hpp"
 
 #include <expected>
 #include <optional>
@@ -26,6 +27,8 @@ enum class PatternNodeKind : unsigned char {
     LookAround,
     AtomicGroup,
     Condition,
+    ExpressionReference,
+    SubroutineCall,
 };
 
 enum class AnchorKind : unsigned char {
@@ -60,7 +63,7 @@ struct RepetitionBound {
 
     Kind kind = Kind::Constant;
     Integer constant = 0;
-    std::optional<ExpressionTree> expression;
+    std::uint32_t expressionIndex = 0;
 };
 
 struct RepetitionSyntax {
@@ -83,15 +86,31 @@ struct PatternNode {
     AnchorKind anchor = AnchorKind::StartOfText;
     LookAroundKind lookAround = LookAroundKind::PositiveLookAhead;
     RepetitionSyntax repetition;
-    std::uint32_t conditionIndex = 0;
+    std::uint32_t expressionIndex = 0;
+    std::optional<CaptureConversion> declaredConversion;
+    bool capturesIntoList = false;
+};
+
+enum class ExpressionRole : unsigned char {
+    RepetitionBound,
+    Condition,
+    MatchedValue,
+};
+
+struct EmbeddedExpression {
+    ExpressionTree tree;
+    ExpressionRole role = ExpressionRole::Condition;
 };
 
 struct PatternSyntax {
     std::vector<PatternNode> nodes;
     NodeIndex root = 0;
+    NodeIndex patternRoot = 0;
     std::uint32_t captureGroupCount = 0;
     std::vector<std::string> captureGroupNames{""};
-    std::vector<ExpressionTree> conditions;
+    std::vector<EmbeddedExpression> expressions;
+
+    std::uint32_t addExpression(ExpressionTree tree, ExpressionRole role);
 
     [[nodiscard]] const PatternNode& node(NodeIndex index) const { return nodes[index]; }
     NodeIndex addNode(PatternNode node);
@@ -123,6 +142,9 @@ private:
     NodeIndex parseParenthesizedConstruct(std::size_t start);
     NodeIndex parseScopedGroup(std::size_t start, PatternNode group);
     NodeIndex parseConditionConstruct(std::size_t start);
+    NodeIndex parseExpressionReference(std::size_t start);
+    NodeIndex parseSubroutineCall(std::size_t start);
+    ExpressionTree parseEmbeddedExpression(std::string_view closingContext);
     NodeIndex parseFlagConstruct(std::size_t start);
     NodeIndex parseEscapeAtom(std::size_t start);
     NodeIndex parseBracketClass(std::size_t start);
@@ -136,11 +158,15 @@ private:
     ClassElement parseClassElement();
     unsigned char parseHexadecimalByte(std::size_t escapeStart);
     std::string parseGroupName(char terminator);
+    std::string parseCaptureGroupName();
+    std::string readGroupName();
+    std::optional<CaptureConversion> parseCaptureConversion();
     NodeIndex applyQuantifiers(NodeIndex atom);
     std::optional<RepetitionSyntax> parseQuantifier();
     RepetitionSyntax parseBraceQuantifier();
     RepetitionBound parseBraceBound();
     void resolveBackReferences();
+    void resolveSubroutineCalls();
 
     NodeIndex addNode(PatternNode node);
     NodeIndex makeLiteral(unsigned char byte, std::size_t start);

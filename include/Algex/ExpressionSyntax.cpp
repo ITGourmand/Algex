@@ -24,6 +24,20 @@ bool isDigit(char character)
     return character >= '0' && character <= '9';
 }
 
+int hexadecimalValue(char character)
+{
+    if (isDigit(character)) {
+        return character - '0';
+    }
+    if (character >= 'a' && character <= 'f') {
+        return character - 'a' + 10;
+    }
+    if (character >= 'A' && character <= 'F') {
+        return character - 'A' + 10;
+    }
+    return -1;
+}
+
 struct ComparisonSymbol {
     std::string_view symbol;
     ExpressionNodeKind kind;
@@ -38,29 +52,34 @@ constexpr std::array comparisonSymbols{
     ComparisonSymbol{">", ExpressionNodeKind::Greater},
 };
 
-struct FunctionSignature {
-    std::string_view name;
-    ExpressionFunction function;
-    std::size_t minimumArity;
-    std::size_t maximumArity;
-    ValueKind resultKind;
-};
-
 constexpr std::array functionSignatures{
-    FunctionSignature{"min", ExpressionFunction::Minimum, 1, 16, ValueKind::Integer},
-    FunctionSignature{"max", ExpressionFunction::Maximum, 1, 16, ValueKind::Integer},
-    FunctionSignature{"abs", ExpressionFunction::Absolute, 1, 1, ValueKind::Integer},
-    FunctionSignature{"gcd", ExpressionFunction::GreatestCommonDivisor, 2, 16, ValueKind::Integer},
-    FunctionSignature{"isPrime", ExpressionFunction::IsPrime, 1, 1, ValueKind::Boolean},
+    FunctionSignature{"min", ExpressionFunction::Minimum, 1, 16},
+    FunctionSignature{"max", ExpressionFunction::Maximum, 1, 16},
+    FunctionSignature{"abs", ExpressionFunction::Absolute, 1, 1},
+    FunctionSignature{"gcd", ExpressionFunction::GreatestCommonDivisor, 2, 16},
+    FunctionSignature{"isPrime", ExpressionFunction::IsPrime, 1, 1},
+    FunctionSignature{"len", ExpressionFunction::Length, 1, 1},
+    FunctionSignature{"upper", ExpressionFunction::Upper, 1, 1},
+    FunctionSignature{"lower", ExpressionFunction::Lower, 1, 1},
+    FunctionSignature{"reverse", ExpressionFunction::Reverse, 1, 1},
+    FunctionSignature{"int", ExpressionFunction::ToInteger, 1, 1},
+    FunctionSignature{"str", ExpressionFunction::ToText, 1, 1},
+    FunctionSignature{"hex", ExpressionFunction::ToHexadecimalText, 1, 1},
+    FunctionSignature{"substr", ExpressionFunction::Substring, 3, 3},
+    FunctionSignature{"contains", ExpressionFunction::Contains, 2, 2},
+    FunctionSignature{"startsWith", ExpressionFunction::StartsWith, 2, 2},
+    FunctionSignature{"endsWith", ExpressionFunction::EndsWith, 2, 2},
+    FunctionSignature{"count", ExpressionFunction::Count, 1, 1},
+    FunctionSignature{"sum", ExpressionFunction::Sum, 1, 1},
 };
 
 constexpr std::array<std::string_view, 3> operatorKeywords{"and", "or", "not"};
 
-std::string_view describeKind(ValueKind kind)
-{
-    return kind == ValueKind::Integer ? "an integer" : "a true/false condition";
 }
 
+const FunctionSignature& signatureOf(ExpressionFunction function)
+{
+    return *std::ranges::find(functionSignatures, function, &FunctionSignature::function);
 }
 
 std::string_view ExpressionTree::textOf(ExpressionNodeIndex index) const
@@ -73,7 +92,9 @@ std::vector<std::string> ExpressionTree::variableNames() const
 {
     std::vector<std::string> names;
     for (const ExpressionNode& candidate : nodes) {
-        if (candidate.kind == ExpressionNodeKind::Variable && std::ranges::find(names, candidate.variableName) == names.end()) {
+        const bool namesVariable = candidate.kind == ExpressionNodeKind::Variable || candidate.kind == ExpressionNodeKind::ListElement
+            || candidate.kind == ExpressionNodeKind::ListDeclaration;
+        if (namesVariable && std::ranges::find(names, candidate.variableName) == names.end()) {
             names.push_back(candidate.variableName);
         }
     }
@@ -105,7 +126,7 @@ bool ExpressionTree::isSingleVariable() const
 
 bool ExpressionTree::isConstant() const
 {
-    return std::ranges::none_of(nodes, [](const ExpressionNode& candidate) { return candidate.kind == ExpressionNodeKind::Variable; });
+    return variableNames().empty();
 }
 
 ExpressionParser::ExpressionParser(std::string_view text, std::size_t startPosition, ErrorSource source)
@@ -116,26 +137,11 @@ ExpressionParser::ExpressionParser(std::string_view text, std::size_t startPosit
     tree.source = source;
 }
 
-std::expected<ExpressionTree, CompileError> ExpressionParser::parseIntegerExpression()
-{
-    return parseExpecting(ValueKind::Integer);
-}
-
-std::expected<ExpressionTree, CompileError> ExpressionParser::parseCondition()
-{
-    return parseExpecting(ValueKind::Boolean);
-}
-
-std::expected<ExpressionTree, CompileError> ExpressionParser::parseExpecting(ValueKind expectedKind)
+std::expected<ExpressionTree, CompileError> ExpressionParser::parse()
 {
     try {
         skipWhitespace();
         const ExpressionNodeIndex root = parseDisjunction();
-        if (tree.nodes[root].valueKind != expectedKind) {
-            fail(tree.nodes[root].sourceStart,
-                expectedKind == ValueKind::Integer ? "an integer expression is expected here (e.g. 2*n+1)"
-                                                   : "a condition is expected here (e.g. p == n + m)");
-        }
         skipWhitespace();
         tree.root = root;
         const ExpressionNode& rootNode = tree.nodes[root];
@@ -151,10 +157,7 @@ ExpressionNodeIndex ExpressionParser::parseDisjunction()
 {
     ExpressionNodeIndex left = parseConjunction();
     while (consumeSymbol("||") || consumeKeyword("or")) {
-        const ExpressionNodeIndex right = parseConjunction();
-        requireKind(left, ValueKind::Boolean, "`or`");
-        requireKind(right, ValueKind::Boolean, "`or`");
-        left = combine(ExpressionNodeKind::LogicalOr, ValueKind::Boolean, left, right);
+        left = combine(ExpressionNodeKind::LogicalOr, left, parseConjunction());
     }
     return left;
 }
@@ -163,10 +166,7 @@ ExpressionNodeIndex ExpressionParser::parseConjunction()
 {
     ExpressionNodeIndex left = parseNegation();
     while (consumeSymbol("&&") || consumeKeyword("and")) {
-        const ExpressionNodeIndex right = parseNegation();
-        requireKind(left, ValueKind::Boolean, "`and`");
-        requireKind(right, ValueKind::Boolean, "`and`");
-        left = combine(ExpressionNodeKind::LogicalAnd, ValueKind::Boolean, left, right);
+        left = combine(ExpressionNodeKind::LogicalAnd, left, parseNegation());
     }
     return left;
 }
@@ -185,15 +185,7 @@ ExpressionNodeIndex ExpressionParser::parseNegation()
     if (!negated) {
         return parseComparisonChain();
     }
-    const ExpressionNodeIndex operand = parseNegation();
-    requireKind(operand, ValueKind::Boolean, "`not`");
-    ExpressionNode negation;
-    negation.kind = ExpressionNodeKind::LogicalNot;
-    negation.valueKind = ValueKind::Boolean;
-    negation.operands = {operand};
-    negation.sourceStart = start;
-    negation.sourceEnd = tree.nodes[operand].sourceEnd;
-    return addNode(std::move(negation));
+    return wrap(ExpressionNodeKind::LogicalNot, parseNegation(), start);
 }
 
 ExpressionNodeIndex ExpressionParser::parseComparisonChain()
@@ -220,15 +212,8 @@ ExpressionNodeIndex ExpressionParser::parseComparisonChain()
     std::optional<ExpressionNodeIndex> chain;
     ExpressionNodeIndex previous = first;
     for (const auto& [kind, operand] : links) {
-        const bool isEquality = kind == ExpressionNodeKind::Equal || kind == ExpressionNodeKind::NotEqual;
-        if (isEquality) {
-            requireKind(operand, tree.nodes[previous].valueKind, "an equality comparison");
-        } else {
-            requireKind(previous, ValueKind::Integer, "an ordering comparison");
-            requireKind(operand, ValueKind::Integer, "an ordering comparison");
-        }
-        const ExpressionNodeIndex comparison = combine(kind, ValueKind::Boolean, previous, operand);
-        chain = chain ? combine(ExpressionNodeKind::LogicalAnd, ValueKind::Boolean, *chain, comparison) : comparison;
+        const ExpressionNodeIndex comparison = combine(kind, previous, operand);
+        chain = chain ? combine(ExpressionNodeKind::LogicalAnd, *chain, comparison) : comparison;
         previous = operand;
     }
     return *chain;
@@ -238,18 +223,13 @@ ExpressionNodeIndex ExpressionParser::parseSum()
 {
     ExpressionNodeIndex left = parseProduct();
     for (;;) {
-        ExpressionNodeKind kind;
         if (consumeSymbol("+")) {
-            kind = ExpressionNodeKind::Addition;
+            left = combine(ExpressionNodeKind::Addition, left, parseProduct());
         } else if (consumeSymbol("-")) {
-            kind = ExpressionNodeKind::Subtraction;
+            left = combine(ExpressionNodeKind::Subtraction, left, parseProduct());
         } else {
             return left;
         }
-        const ExpressionNodeIndex right = parseProduct();
-        requireKind(left, ValueKind::Integer, "addition and subtraction");
-        requireKind(right, ValueKind::Integer, "addition and subtraction");
-        left = combine(kind, ValueKind::Integer, left, right);
     }
 }
 
@@ -269,10 +249,7 @@ ExpressionNodeIndex ExpressionParser::parseProduct()
             return left;
         }
         ++position;
-        const ExpressionNodeIndex right = parseSignedFactor();
-        requireKind(left, ValueKind::Integer, "multiplication, division and modulo");
-        requireKind(right, ValueKind::Integer, "multiplication, division and modulo");
-        left = combine(kind, ValueKind::Integer, left, right);
+        left = combine(kind, left, parseSignedFactor());
     }
 }
 
@@ -281,22 +258,12 @@ ExpressionNodeIndex ExpressionParser::parseSignedFactor()
     skipWhitespace();
     const std::size_t start = position;
     if (consumeSymbol("+")) {
-        const ExpressionNodeIndex operand = parseSignedFactor();
-        requireKind(operand, ValueKind::Integer, "the `+` sign");
-        return operand;
+        return wrap(ExpressionNodeKind::UnaryPlus, parseSignedFactor(), start);
     }
-    if (!consumeSymbol("-")) {
-        return parsePower();
+    if (consumeSymbol("-")) {
+        return wrap(ExpressionNodeKind::Negation, parseSignedFactor(), start);
     }
-    const ExpressionNodeIndex operand = parseSignedFactor();
-    requireKind(operand, ValueKind::Integer, "the `-` sign");
-    ExpressionNode negation;
-    negation.kind = ExpressionNodeKind::Negation;
-    negation.valueKind = ValueKind::Integer;
-    negation.operands = {operand};
-    negation.sourceStart = start;
-    negation.sourceEnd = tree.nodes[operand].sourceEnd;
-    return addNode(std::move(negation));
+    return parsePower();
 }
 
 ExpressionNodeIndex ExpressionParser::parsePower()
@@ -305,10 +272,7 @@ ExpressionNodeIndex ExpressionParser::parsePower()
     if (!consumeSymbol("^") && !consumeSymbol("**")) {
         return base;
     }
-    const ExpressionNodeIndex exponent = parseSignedFactor();
-    requireKind(base, ValueKind::Integer, "the power operator `^`");
-    requireKind(exponent, ValueKind::Integer, "the power operator `^`");
-    return combine(ExpressionNodeKind::Power, ValueKind::Integer, base, exponent);
+    return combine(ExpressionNodeKind::Power, base, parseSignedFactor());
 }
 
 ExpressionNodeIndex ExpressionParser::parsePrimary()
@@ -321,6 +285,9 @@ ExpressionNodeIndex ExpressionParser::parsePrimary()
     const char current = peek();
     if (isDigit(current)) {
         return parseNumber();
+    }
+    if (current == '"') {
+        return parseTextLiteral();
     }
     if (current == '(') {
         ++position;
@@ -355,9 +322,11 @@ ExpressionNodeIndex ExpressionParser::parsePrimary()
     if (peek() == '(') {
         return parseFunctionCall(name, start);
     }
+    if (peek() == '[') {
+        return parseListAccess(name, start);
+    }
     ExpressionNode variable;
     variable.kind = ExpressionNodeKind::Variable;
-    variable.valueKind = ValueKind::Integer;
     variable.variableName = std::string(name);
     variable.sourceStart = start;
     variable.sourceEnd = start + name.size();
@@ -368,19 +337,16 @@ ExpressionNodeIndex ExpressionParser::parseFunctionCall(std::string_view name, s
 {
     const auto signature = std::ranges::find(functionSignatures, name, &FunctionSignature::name);
     if (signature == functionSignatures.end()) {
-        fail(nameStart, std::format("unknown function `{}` (available: min, max, abs, gcd, isPrime)", name));
+        fail(nameStart, std::format("unknown function `{}` (available: min, max, abs, gcd, isPrime, len, upper, lower, reverse, int, str, hex, substr, contains, startsWith, endsWith, count, sum)", name));
     }
     ++position;
     ExpressionNode call;
     call.kind = ExpressionNodeKind::FunctionCall;
-    call.valueKind = signature->resultKind;
     call.function = signature->function;
     skipWhitespace();
     if (peek() != ')') {
         for (;;) {
-            const ExpressionNodeIndex argument = parseDisjunction();
-            requireKind(argument, ValueKind::Integer, std::format("the function {}()", name));
-            call.operands.push_back(argument);
+            call.operands.push_back(parseDisjunction());
             skipWhitespace();
             if (peek() != ',') {
                 break;
@@ -399,6 +365,28 @@ ExpressionNodeIndex ExpressionParser::parseFunctionCall(std::string_view name, s
     call.sourceStart = nameStart;
     call.sourceEnd = position;
     return addNode(std::move(call));
+}
+
+ExpressionNodeIndex ExpressionParser::parseListAccess(std::string_view name, std::size_t nameStart)
+{
+    ++position;
+    ExpressionNode access;
+    access.variableName = std::string(name);
+    access.sourceStart = nameStart;
+    skipWhitespace();
+    if (peek() == ']') {
+        access.kind = ExpressionNodeKind::ListDeclaration;
+    } else {
+        access.kind = ExpressionNodeKind::ListElement;
+        access.operands.push_back(parseDisjunction());
+        skipWhitespace();
+        if (peek() != ']') {
+            fail(position, "`]` expected after the list index");
+        }
+    }
+    ++position;
+    access.sourceEnd = position;
+    return addNode(std::move(access));
 }
 
 ExpressionNodeIndex ExpressionParser::parseNumber()
@@ -424,28 +412,88 @@ ExpressionNodeIndex ExpressionParser::parseNumber()
     return addNode(std::move(literal));
 }
 
+ExpressionNodeIndex ExpressionParser::parseTextLiteral()
+{
+    const std::size_t start = position;
+    ++position;
+    std::string value;
+    for (;;) {
+        if (atEnd()) {
+            fail(start, "unterminated text literal: `\"` expected");
+        }
+        const char current = text[position++];
+        if (current == '"') {
+            break;
+        }
+        if (current != '\\') {
+            value += current;
+            continue;
+        }
+        if (atEnd()) {
+            fail(start, "unterminated text literal: `\"` expected");
+        }
+        const char escaped = text[position++];
+        switch (escaped) {
+        case 'n':
+            value += '\n';
+            break;
+        case 't':
+            value += '\t';
+            break;
+        case 'r':
+            value += '\r';
+            break;
+        case '0':
+            value += '\0';
+            break;
+        case 'x': {
+            const int high = hexadecimalValue(peek());
+            const int low = hexadecimalValue(peek(1));
+            if (high < 0 || low < 0) {
+                fail(position - 2, "\\x must be followed by two hexadecimal digits (e.g. \\x41)");
+            }
+            value += static_cast<char>(high * 16 + low);
+            position += 2;
+            break;
+        }
+        default:
+            value += escaped;
+            break;
+        }
+    }
+    ExpressionNode literal;
+    literal.kind = ExpressionNodeKind::TextLiteral;
+    literal.valueKind = ValueKind::Text;
+    literal.textLiteral = std::move(value);
+    literal.sourceStart = start;
+    literal.sourceEnd = position;
+    return addNode(std::move(literal));
+}
+
 ExpressionNodeIndex ExpressionParser::addNode(ExpressionNode node)
 {
     tree.nodes.push_back(std::move(node));
     return static_cast<ExpressionNodeIndex>(tree.nodes.size() - 1);
 }
 
-ExpressionNodeIndex ExpressionParser::combine(ExpressionNodeKind kind, ValueKind resultKind, ExpressionNodeIndex left, ExpressionNodeIndex right)
+ExpressionNodeIndex ExpressionParser::combine(ExpressionNodeKind kind, ExpressionNodeIndex left, ExpressionNodeIndex right)
 {
     ExpressionNode combined;
     combined.kind = kind;
-    combined.valueKind = resultKind;
     combined.operands = {left, right};
     combined.sourceStart = tree.nodes[left].sourceStart;
     combined.sourceEnd = tree.nodes[right].sourceEnd;
     return addNode(std::move(combined));
 }
 
-void ExpressionParser::requireKind(ExpressionNodeIndex operand, ValueKind expectedKind, std::string_view context) const
+ExpressionNodeIndex ExpressionParser::wrap(ExpressionNodeKind kind, ExpressionNodeIndex operand, std::size_t start)
 {
-    if (tree.nodes[operand].valueKind != expectedKind) {
-        fail(tree.nodes[operand].sourceStart, std::format("{} expects {}", context, describeKind(expectedKind)));
-    }
+    ExpressionNode wrapper;
+    wrapper.kind = kind;
+    wrapper.operands = {operand};
+    wrapper.sourceStart = start;
+    wrapper.sourceEnd = tree.nodes[operand].sourceEnd;
+    return addNode(std::move(wrapper));
 }
 
 void ExpressionParser::skipWhitespace()

@@ -5,6 +5,7 @@
 #include "Algex/ExampleGenerator.hpp"
 #include "Algex/Explanation.hpp"
 #include "Algex/Match.hpp"
+#include "Algex/StaticAnalysis.hpp"
 
 #include <expected>
 #include <memory>
@@ -35,6 +36,9 @@ public:
     [[nodiscard]] std::string_view conditionText() const;
     [[nodiscard]] std::vector<std::string> variableNames() const;
     [[nodiscard]] std::size_t captureGroupCount() const;
+    [[nodiscard]] const std::vector<std::string>& captureGroupNames() const;
+    [[nodiscard]] PatternOptions options() const;
+    [[nodiscard]] const std::vector<Diagnostic>& diagnostics() const;
     [[nodiscard]] std::string disassemble() const;
 
 private:

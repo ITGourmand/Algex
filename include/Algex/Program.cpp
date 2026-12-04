@@ -45,39 +45,58 @@ std::string describeCount(const Program& program, std::uint32_t countIndex, cons
     if (count.countVariable != noVariable) {
         return std::format("count={}", variables.nameOf(count.countVariable));
     }
+    if (count.appendedList != noVariable) {
+        return std::format("count -> {}[]", variables.nameOf(count.appendedList));
+    }
+    if (count.computedWhenReached) {
+        return "count=computed when reached";
+    }
     const std::string maximum = count.constantMaximum == unboundedCount ? "∞" : std::to_string(count.constantMaximum);
     return std::format("count=[{}, {}]", count.constantMinimum, maximum);
 }
 
 }
 
-CountWindow Program::resolveCountWindow(std::uint32_t countIndex, VariableMask boundVariables, const Integer* variableValues) const
+CountWindow Program::resolveCountWindow(std::uint32_t countIndex, VariableMask boundVariables, VariableValues values) const
 {
     const CountSpecification& count = counts[countIndex];
     CountWindow window{count.constantMinimum, count.constantMaximum};
     if (count.countVariable != noVariable && (boundVariables & maskOf(count.countVariable)) != 0) {
-        const Integer value = variableValues[count.countVariable];
+        const Integer value = values.integers[count.countVariable];
         window.minimum = std::max(window.minimum, value);
         window.maximum = std::min(window.maximum, value);
         return window;
     }
-    if (count.minimumExpression) {
-        const CompiledExpression& bound = boundExpressions[*count.minimumExpression];
-        if ((bound.dependencies() & ~boundVariables) == 0) {
-            const EvaluationResult evaluated = bound.evaluate(variableValues);
-            if (evaluated.isValid()) {
-                window.minimum = std::max(window.minimum, evaluated.value);
-            }
+    const auto narrow = [&](const std::optional<std::uint32_t>& expressionIndex, bool isMinimum) {
+        if (!expressionIndex || !window.isKnown()) {
+            return;
         }
-    }
-    if (count.maximumExpression) {
-        const CompiledExpression& bound = boundExpressions[*count.maximumExpression];
-        if ((bound.dependencies() & ~boundVariables) == 0) {
-            const EvaluationResult evaluated = bound.evaluate(variableValues);
-            if (evaluated.isValid()) {
-                window.maximum = std::min(window.maximum, evaluated.value);
+        const CompiledExpression& bound = boundExpressions[*expressionIndex];
+        if ((bound.dependencies() & ~boundVariables) != 0) {
+            if (count.computedWhenReached) {
+                window.availability = CountAvailability::WaitsForVariables;
             }
+            return;
         }
+        const EvaluationResult evaluated = bound.evaluate(values);
+        if (!evaluated.isValid()) {
+            if (count.computedWhenReached) {
+                window.availability = CountAvailability::NotComputable;
+                window.status = evaluated.status;
+            }
+            return;
+        }
+        if (isMinimum) {
+            window.minimum = std::max(window.minimum, evaluated.value);
+        } else {
+            window.maximum = std::min(window.maximum, evaluated.value);
+        }
+    };
+    narrow(count.minimumExpression, true);
+    narrow(count.maximumExpression, false);
+    if (!window.isKnown()) {
+        window.minimum = 1;
+        window.maximum = 0;
     }
     return window;
 }
@@ -103,8 +122,18 @@ std::string_view nameOf(Opcode opcode)
         return "Jump";
     case Opcode::SaveCapture:
         return "SaveCapture";
+    case Opcode::BindCapture:
+        return "BindCapture";
+    case Opcode::AppendCapture:
+        return "AppendCapture";
+    case Opcode::CallSubroutine:
+        return "CallSubroutine";
+    case Opcode::ReturnIfCalled:
+        return "ReturnIfCalled";
     case Opcode::BackReference:
         return "BackReference";
+    case Opcode::MatchExpression:
+        return "MatchExpression";
     case Opcode::RepeatByteSet:
         return "RepeatByteSet";
     case Opcode::RepeatLiteral:
@@ -163,8 +192,23 @@ std::string disassemble(const Program& program, const VariableTable& variables, 
         case Opcode::SaveCapture:
             details = std::format("slot {}", instruction.operand);
             break;
+        case Opcode::BindCapture:
+            details = std::format("group {} -> {} ({})", instruction.operand, variables.nameOf(instruction.target), describeConversion(static_cast<CaptureConversion>(instruction.mode)));
+            break;
+        case Opcode::AppendCapture:
+            details = std::format("group {} -> {}[] ({})", instruction.operand, variables.nameOf(instruction.target), describeConversion(static_cast<CaptureConversion>(instruction.mode)));
+            break;
+        case Opcode::CallSubroutine:
+            details = std::format("{} -> {:04}", instruction.operand == 0 ? std::string("whole pattern") : std::format("group {}", instruction.operand), instruction.target);
+            break;
+        case Opcode::ReturnIfCalled:
+            details = instruction.operand == 0 ? std::string("whole pattern") : std::format("group {}", instruction.operand);
+            break;
         case Opcode::BackReference:
             details = std::format("group {}", instruction.operand);
+            break;
+        case Opcode::MatchExpression:
+            details = std::format("`{}`{}", program.valueExpressionTexts[instruction.operand], instruction.mode != 0 ? " (ignoring case)" : "");
             break;
         case Opcode::RepeatByteSet:
             details = std::format("{} {} {}", program.byteSets[instruction.operand].describe(), describeCount(program, instruction.countIndex, variables), describeMode(instruction.mode));

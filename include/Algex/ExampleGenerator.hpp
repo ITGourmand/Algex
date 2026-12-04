@@ -31,6 +31,13 @@ private:
         Node,
         CloseCapture,
         RepeatIteration,
+        AppendCount,
+        ReturnFromCall,
+    };
+
+    struct CaptureSnapshot {
+        std::vector<std::size_t> starts;
+        std::vector<std::size_t> ends;
     };
 
     struct Continuation {
@@ -39,12 +46,20 @@ private:
         Integer remainingIterations = 0;
         std::size_t captureStart = 0;
         const Continuation* next = nullptr;
+        const CaptureSnapshot* callerCaptures = nullptr;
     };
 
     std::vector<std::string> generate(bool wantMatchingStrings);
     void expand(const Continuation* step);
     void expandNode(NodeIndex index, const Continuation* next);
     void expandRepetition(NodeIndex index, const Continuation* next);
+    void expandCaptureGroup(NodeIndex index, const Continuation* next);
+    void expandExpressionReference(NodeIndex index, const Continuation* next);
+    void expandSubroutineCall(NodeIndex index, const Continuation* next);
+    void returnFromCall(const Continuation* step);
+    void closeCapture(const Continuation* step);
+    bool bindCapturedText(VariableIndex variable, std::size_t start);
+    void appendThenExpand(std::string_view text, const Continuation* next);
     bool activateConstraintsOf(NodeIndex index);
     void offerCandidate();
     [[nodiscard]] unsigned char pickByte(const ByteSet& set, NodeIndex index) const;
@@ -57,6 +72,9 @@ private:
     std::string output;
     std::vector<std::size_t> captureStarts;
     std::vector<std::size_t> captureEnds;
+    std::vector<VariableIndex> variableOfGroup;
+    std::vector<NodeIndex> nodeOfGroup;
+    std::size_t callDepth = 0;
     std::size_t targetLength = 0;
     std::uint64_t steps = 0;
     std::uint64_t roundSeed = 0;

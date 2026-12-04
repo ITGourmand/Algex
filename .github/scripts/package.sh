@@ -1,12 +1,26 @@
 #!/usr/bin/env bash
 # Puts a built Algex in a release archive: bin/algex[.exe], lib/libAlgex.a, include/Algex/*.hpp, README.md, VERSION
-# (and LICENSE when the repository has one). Prints the path of the archive.
+# (and LICENSE when the repository has one). "web" packages the WebAssembly module and the playground of
+# .build/web/bin instead. Prints the path of the archive.
 #
-#   package.sh <linux | windows> <tag>
+#   package.sh <linux | windows | web> <tag>
 set -euo pipefail
 
-os=${1:?usage: package.sh <linux|windows> <tag>}
-tag=${2:?usage: package.sh <linux|windows> <tag>}
+os=${1:?usage: package.sh <linux|windows|web> <tag>}
+tag=${2:?usage: package.sh <linux|windows|web> <tag>}
+
+if [ "$os" = web ]; then
+    name="algex-$tag-web"
+    root="dist/$name"
+    rm -rf "$root"
+    mkdir -p "$root"
+    cp .build/web/bin/* "$root/"
+    cp VERSION "$root/"
+    if [ -f LICENSE ]; then cp LICENSE "$root/"; fi
+    (cd dist && zip -qr "$name.zip" "$name")
+    echo "dist/$name.zip"
+    exit 0
+fi
 extension=""
 if [ "$os" = windows ]; then extension=.exe; fi
 

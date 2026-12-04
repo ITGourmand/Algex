@@ -20,8 +20,23 @@ Match matchFrom(std::string_view text, const BacktrackingMachine& machine, const
     const VariableBindings& bindings = machine.variableBindings();
     std::vector<VariableValue> variables;
     for (VariableIndex variable = 0; variable < compiled->variables.size(); ++variable) {
-        if (!compiled->variables.isHidden(variable) && bindings.isBound(variable)) {
-            variables.push_back(VariableValue{compiled->variables.nameOf(variable), bindings.valueOf(variable)});
+        const std::string& name = compiled->variables.nameOf(variable);
+        if (compiled->variables.isList(variable)) {
+            if (compiled->variables.holdsText(variable)) {
+                const std::vector<std::string_view>& texts = bindings.textListOf(variable);
+                variables.push_back(VariableValue{name, std::vector<std::string>(texts.begin(), texts.end())});
+            } else {
+                variables.push_back(VariableValue{name, bindings.integerListOf(variable)});
+            }
+            continue;
+        }
+        if (compiled->variables.isHidden(variable) || !bindings.isBound(variable)) {
+            continue;
+        }
+        if (compiled->variables.holdsText(variable)) {
+            variables.push_back(VariableValue{name, std::string(bindings.textOf(variable))});
+        } else {
+            variables.push_back(VariableValue{name, bindings.valueOf(variable)});
         }
     }
     return Match(text, machine.captureSlots(), std::move(variables), compiled);
@@ -45,12 +60,12 @@ std::expected<Pattern, CompileError> Pattern::compile(std::string_view patternTe
 
 bool Pattern::matchesWhole(std::string_view text, MatchLimits limits) const
 {
-    return machineFor(compiled, limits).matchWhole(text);
+    return machineFor(compiled, limits).matchWhole(text, false);
 }
 
 bool Pattern::containsMatch(std::string_view text, MatchLimits limits) const
 {
-    return machineFor(compiled, limits).searchFrom(text, 0);
+    return machineFor(compiled, limits).searchFrom(text, 0, false);
 }
 
 std::optional<Match> Pattern::matchWhole(std::string_view text, MatchLimits limits) const
@@ -76,7 +91,7 @@ std::vector<Match> Pattern::findAll(std::string_view text, MatchLimits limits) c
     BacktrackingMachine& machine = machineFor(compiled, limits);
     std::vector<Match> matches;
     std::size_t from = 0;
-    while (from <= text.size() && machine.searchFrom(text, from)) {
+    while (from <= text.size() && machine.searchFrom(text, from, true, !matches.empty())) {
         matches.push_back(matchFrom(text, machine, compiled));
         from = machine.matchEnd() == machine.matchStart() ? machine.matchEnd() + 1 : machine.matchEnd();
     }
@@ -128,6 +143,21 @@ std::vector<std::string> Pattern::variableNames() const
 std::size_t Pattern::captureGroupCount() const
 {
     return compiled->syntax.captureGroupCount;
+}
+
+const std::vector<std::string>& Pattern::captureGroupNames() const
+{
+    return compiled->syntax.captureGroupNames;
+}
+
+PatternOptions Pattern::options() const
+{
+    return compiled->options;
+}
+
+const std::vector<Diagnostic>& Pattern::diagnostics() const
+{
+    return compiled->diagnostics;
 }
 
 std::string Pattern::disassemble() const

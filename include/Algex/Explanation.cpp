@@ -2,7 +2,9 @@
 
 #include "Algex/BacktrackingMachine.hpp"
 #include "Algex/CompiledPattern.hpp"
+#include "Algex/TextOffsets.hpp"
 
+#include <algorithm>
 #include <format>
 
 namespace Algex {
@@ -82,8 +84,115 @@ private:
         }
         case FailureKind::LookAroundRejected:
             return std::format("{}: the assertion does not hold", fragmentAt(record.pc));
+        case FailureKind::CaptureNotANumber:
+            return describeUnreadableNumber(record, instruction);
+        case FailureKind::CaptureConflict:
+            return describeCaptureConflict(record);
+        case FailureKind::ExpressionUnavailable:
+            return std::format("{} uses {}, not read yet on the path taken", fragmentAt(record.pc), unboundVariablesOf(program.valueExpressions[instruction.operand].dependencies(), record));
+        case FailureKind::ExpressionError:
+            return std::format("{} cannot be computed: {}", fragmentAt(record.pc), Arithmetic::describe(record.status));
+        case FailureKind::ExpressionMismatch: {
+            const std::string expected = quoteForDisplay(truncatedForDisplay(record.expectedText));
+            if (record.availableCount == 0) {
+                return std::format("{} expects {}, found {}", fragmentAt(record.pc), expected, foundAt(record.position));
+            }
+            const auto mismatchByte = static_cast<unsigned char>(record.expectedText[static_cast<std::size_t>(record.availableCount)]);
+            return std::format("{} expects {}, found {} instead of '{}'", fragmentAt(record.pc), expected, foundAt(record.position), describeByte(mismatchByte));
+        }
+        case FailureKind::CountUnavailable:
+            return describeUnavailableCount(record, instruction);
+        case FailureKind::RecursionWithoutProgress:
+            return std::format("{} would enter {} again without consuming anything (left recursion)", fragmentAt(record.pc), describeCalledGroup(instruction.operand));
+        case FailureKind::RecursionTooDeep:
+            return std::format("{}: recursion deeper than 100000 levels", fragmentAt(record.pc));
         }
         return "failure";
+    }
+
+    [[nodiscard]] std::string describeUnavailableCount(const FailureRecord& record, const Instruction& instruction) const
+    {
+        if (record.status != EvaluationStatus::Valid) {
+            return std::format("{}: the count cannot be computed: {}", fragmentAt(record.pc), Arithmetic::describe(record.status));
+        }
+        const CountSpecification& count = program.counts[instruction.countIndex];
+        VariableMask dependencies = 0;
+        for (const auto& expression : {count.minimumExpression, count.maximumExpression}) {
+            if (expression) {
+                dependencies |= program.boundExpressions[*expression].dependencies();
+            }
+        }
+        return std::format("{}: the count uses {}, not known yet when the quantifier is reached", fragmentAt(record.pc), unboundVariablesOf(dependencies, record));
+    }
+
+    [[nodiscard]] std::string describeCalledGroup(std::uint32_t group) const
+    {
+        if (group == 0) {
+            return "the whole pattern";
+        }
+        const std::string& name = pattern.syntax.captureGroupNames[group];
+        return name.empty() ? std::format("group {}", group) : std::format("the group `{}`", name);
+    }
+
+    [[nodiscard]] std::string describeUnreadableNumber(const FailureRecord& record, const Instruction& instruction) const
+    {
+        const std::string read = quoteForDisplay(truncatedForDisplay(record.observedText));
+        if (record.status == EvaluationStatus::Overflow) {
+            return std::format("{} read {}, too large for a 64-bit integer", fragmentAt(record.pc), read);
+        }
+        const std::string_view expected = describeConversion(static_cast<CaptureConversion>(instruction.mode));
+        return std::format("{} read {}, which is not {} {}", fragmentAt(record.pc), read, expected.starts_with('i') ? "an" : "a", expected);
+    }
+
+    [[nodiscard]] std::string describeCaptureConflict(const FailureRecord& record) const
+    {
+        const std::string& name = pattern.variables.nameOf(record.variable);
+        const bool holdsText = pattern.variables.holdsText(record.variable);
+        const std::string read = holdsText ? quoteForDisplay(truncatedForDisplay(record.observedText)) : record.observedText;
+        const auto known = std::ranges::find(record.variables, record.variable, &VariableSnapshot::variable);
+        if (known == record.variables.end()) {
+            return std::format("{} read {}, which differs from {}", fragmentAt(record.pc), read, name);
+        }
+        const std::string value = holdsText ? quoteForDisplay(truncatedForDisplay(known->text)) : std::to_string(known->value);
+        const std::string origin = known->deducedBy != noConstraint ? std::format(" (deduced from {})", constraintLabel(known->deducedBy)) : std::string(" already");
+        return std::format("{} read {}, but {} = {}{}", fragmentAt(record.pc), read, name, value, origin);
+    }
+
+    [[nodiscard]] std::string unboundVariablesOf(VariableMask dependencies, const FailureRecord& record) const
+    {
+        VariableMask bound = 0;
+        for (const VariableSnapshot& snapshot : record.variables) {
+            bound |= maskOf(snapshot.variable);
+        }
+        std::string missing;
+        for (VariableIndex variable = 0; variable < pattern.variables.size(); ++variable) {
+            if ((dependencies & maskOf(variable)) != 0 && (bound & maskOf(variable)) == 0) {
+                missing += std::format("{}{}", missing.empty() ? "" : ", ", pattern.variables.nameOf(variable));
+            }
+        }
+        return missing;
+    }
+
+    [[nodiscard]] static std::string describeListTail(const VariableSnapshot& snapshot)
+    {
+        std::string elements;
+        const std::size_t shown = snapshot.integerListTail.size() + snapshot.textListTail.size();
+        if (shown < snapshot.listSize) {
+            elements = "…";
+        }
+        for (const Integer element : snapshot.integerListTail) {
+            elements += std::format("{}{}", elements.empty() ? "" : ", ", element);
+        }
+        for (const std::string& element : snapshot.textListTail) {
+            elements += std::format("{}{}", elements.empty() ? "" : ", ", quoteForDisplay(truncatedForDisplay(element)));
+        }
+        const std::string size = shown < snapshot.listSize ? std::format(" ({} values)", snapshot.listSize) : std::string();
+        return std::format("[{}]{}", elements, size);
+    }
+
+    [[nodiscard]] static std::string_view truncatedForDisplay(std::string_view text)
+    {
+        return text.substr(0, contextRadius * 2);
     }
 
     [[nodiscard]] std::string fragmentAt(ProgramCounter pc) const
@@ -164,17 +273,9 @@ private:
     [[nodiscard]] std::string describeUnmeasured(const FailureRecord& record) const
     {
         const Constraint& constraint = pattern.constraints.at(record.incompleteConstraint);
-        VariableMask bound = 0;
-        for (const VariableSnapshot& snapshot : record.variables) {
-            bound |= maskOf(snapshot.variable);
-        }
-        std::string missing;
-        for (VariableIndex variable = 0; variable < pattern.variables.size(); ++variable) {
-            if ((constraint.dependencies & maskOf(variable)) != 0 && (bound & maskOf(variable)) == 0) {
-                missing += std::format("{}{}", missing.empty() ? "" : ", ", pattern.variables.nameOf(variable));
-            }
-        }
-        return std::format("{} uses {}, never measured on the path taken (an alternative branch not taken?)", constraintLabel(record.incompleteConstraint), missing);
+        return std::format("{} uses {}, never measured or read on the path taken (an alternative branch not taken?)",
+            constraintLabel(record.incompleteConstraint),
+            unboundVariablesOf(constraint.dependencies, record));
     }
 
     [[nodiscard]] std::vector<std::string> describeVariables(const std::vector<VariableSnapshot>& snapshots) const
@@ -182,9 +283,16 @@ private:
         std::vector<std::string> lines;
         for (const VariableSnapshot& snapshot : snapshots) {
             const std::string& name = pattern.variables.nameOf(snapshot.variable);
-            std::string line = pattern.variables.isHidden(snapshot.variable)
-                ? std::format("`{}` repeated {} times", name, snapshot.value)
-                : std::format("{} = {}", name, snapshot.value);
+            std::string line;
+            if (pattern.variables.isList(snapshot.variable)) {
+                line = std::format("{} = {}", name, describeListTail(snapshot));
+            } else if (pattern.variables.isHidden(snapshot.variable)) {
+                line = std::format("`{}` repeated {} times", name, snapshot.value);
+            } else if (pattern.variables.holdsText(snapshot.variable)) {
+                line = std::format("{} = {}", name, quoteForDisplay(truncatedForDisplay(snapshot.text)));
+            } else {
+                line = std::format("{} = {}", name, snapshot.value);
+            }
             if (snapshot.deducedBy != noConstraint) {
                 line += std::format(" (deduced from {})", constraintLabel(snapshot.deducedBy));
             }
@@ -248,7 +356,7 @@ std::string Explanation::summary() const
     if (match) {
         std::string variables;
         for (const VariableValue& variable : match->variables()) {
-            variables += std::format("{}{} = {}", variables.empty() ? "" : ", ", variable.name, variable.value);
+            variables += std::format("{}{}", variables.empty() ? "" : ", ", variable.describe());
         }
         return variables.empty() ? "matches" : std::format("matches: {}", variables);
     }
@@ -260,7 +368,7 @@ std::string Explanation::toText() const
     if (match) {
         return std::format("✓ {} {}\n", quoteForDisplay(subject), summary());
     }
-    std::string text = std::format("✗ {} does not match — blocked at position {}\n  {}\n", quoteForDisplay(subject.substr(0, 80)), blockedAt, renderContext(subject, blockedAt));
+    std::string text = std::format("✗ {} does not match — blocked at position {}\n  {}\n", quoteForDisplay(subject.substr(0, 80)), countCharacters(std::string_view(subject).substr(0, blockedAt)), renderContext(subject, blockedAt));
     for (const ExplanationDetail& detail : reasons) {
         text += std::format("  • {}\n", detail.reason);
         if (detail.variableLines.empty()) {

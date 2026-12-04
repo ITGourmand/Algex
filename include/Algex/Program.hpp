@@ -20,7 +20,12 @@ enum class Opcode : unsigned char {
     SplitPreferTarget,
     Jump,
     SaveCapture,
+    BindCapture,
+    AppendCapture,
+    CallSubroutine,
+    ReturnIfCalled,
     BackReference,
+    MatchExpression,
     RepeatByteSet,
     RepeatLiteral,
     LoopStart,
@@ -55,18 +60,44 @@ struct Instruction {
 
 struct CountSpecification {
     VariableIndex countVariable = noVariable;
+    VariableIndex appendedList = noVariable;
     Integer constantMinimum = 0;
     Integer constantMaximum = unboundedCount;
     std::optional<std::uint32_t> minimumExpression;
     std::optional<std::uint32_t> maximumExpression;
+    bool computedWhenReached = false;
+};
+
+enum class CountAvailability : unsigned char {
+    Known,
+    WaitsForVariables,
+    NotComputable,
 };
 
 struct CountWindow {
     Integer minimum = 0;
     Integer maximum = unboundedCount;
+    CountAvailability availability = CountAvailability::Known;
+    EvaluationStatus status = EvaluationStatus::Valid;
+
+    [[nodiscard]] bool isKnown() const { return availability == CountAvailability::Known; }
 };
 
 inline constexpr std::uint32_t noMemoSlot = std::numeric_limits<std::uint32_t>::max();
+
+enum class MemoContextKind : unsigned char {
+    LoopCounter,
+    IterationProgress,
+    MarkProgress,
+};
+
+struct MemoContextElement {
+    MemoContextKind kind = MemoContextKind::LoopCounter;
+    std::uint32_t index = 0;
+    Integer saturation = unboundedCount;
+
+    bool operator==(const MemoContextElement&) const = default;
+};
 
 struct Program {
     std::vector<Instruction> instructions;
@@ -75,15 +106,20 @@ struct Program {
     std::vector<std::string> literals;
     std::vector<CountSpecification> counts;
     std::vector<CompiledExpression> boundExpressions;
+    std::vector<CompiledExpression> valueExpressions;
+    std::vector<std::string> valueExpressionTexts;
     std::vector<ConstraintIndex> activations;
     std::vector<std::uint32_t> memoSlots;
+    std::vector<std::uint32_t> memoContextOfInstruction;
+    std::vector<std::vector<MemoContextElement>> memoContexts{{}};
     std::uint32_t memoSlotCount = 0;
+    std::uint32_t contextualMemoSlotCount = 0;
     std::uint32_t loopCount = 0;
     std::uint32_t progressRegisterCount = 0;
     std::uint32_t captureSlotCount = 2;
     bool memoizationAllowed = false;
 
-    [[nodiscard]] CountWindow resolveCountWindow(std::uint32_t countIndex, VariableMask boundVariables, const Integer* variableValues) const;
+    [[nodiscard]] CountWindow resolveCountWindow(std::uint32_t countIndex, VariableMask boundVariables, VariableValues values) const;
 };
 
 std::string_view nameOf(Opcode opcode);

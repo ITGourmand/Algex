@@ -31,19 +31,36 @@ private:
     };
 
     void collectReachableNodes(NodeIndex index, bool mandatory);
+    [[nodiscard]] std::vector<std::uint32_t> expressionsOf(NodeIndex index) const;
     void declareVariables();
+    [[nodiscard]] std::vector<std::string> collectListNames() const;
+    void declareCaptureVariables(const std::vector<std::string>& referencedNames, const std::vector<std::string>& listNames);
+    void requireDeclaredVariables();
+    void checkExpressionTypes();
+    [[nodiscard]] CaptureConversion inferConversion(NodeIndex group) const;
+    [[nodiscard]] std::optional<ByteSet> consumableBytesOf(NodeIndex index) const;
     VariableIndex declareHiddenVariable(NodeIndex owner);
     void buildConstraints();
     void buildRepetitionCount(NodeIndex index, bool mandatory);
     void resolveExactCount(NodeIndex index, const RepetitionBound& bound, CountSpecification& count, std::vector<Constraint>& created);
     void resolveRangeBound(NodeIndex index, const RepetitionBound& bound, bool isMinimum, CountSpecification& count, std::vector<Constraint>& created);
+    [[nodiscard]] bool boundReadsLists(const RepetitionBound& bound) const;
+    void resolveComputedBounds(const PatternNode& node, CountSpecification& count);
+    void computeSubroutineMinimumLengths();
     void buildConditionConstraints(NodeIndex index, bool mandatory);
+    [[nodiscard]] std::optional<LinearFact> linearFactOf(const ExpressionTree& tree, ExpressionNodeIndex conjunct) const;
+    void addDefinitionIfSolvable(Constraint& condition, const ExpressionTree& tree, ExpressionNodeIndex defined, ExpressionNodeIndex value);
     void registerConstraint(NodeIndex owner, Constraint constraint, bool mandatory);
+    [[nodiscard]] const ExpressionTree& expressionTree(std::uint32_t expressionIndex) const { return syntax.expressions[expressionIndex].tree; }
     CompiledExpression compileExpression(const ExpressionTree& tree, ExpressionNodeIndex root);
     Integer evaluateConstantCount(const ExpressionTree& tree);
 
     void emitNode(NodeIndex index);
     void emitLiteral(NodeIndex index);
+    void emitGroup(NodeIndex index);
+    void emitExpressionReference(NodeIndex index);
+    void emitSubroutineCall(NodeIndex index);
+    void resolveSubroutineTargets();
     void emitByteSet(const ByteSet& set, NodeIndex source);
     void emitAlternation(NodeIndex index);
     void emitRepetition(NodeIndex index);
@@ -65,6 +82,8 @@ private:
     [[nodiscard]] FirstBytes firstBytesOf(NodeIndex index) const;
     void flattenLeadingElements(NodeIndex index, std::vector<NodeIndex>& elements) const;
     void analyze();
+    [[nodiscard]] bool containsChoice(NodeIndex index) const;
+    [[nodiscard]] bool canRepeatMoreThanOnce(NodeIndex repetition) const;
 
     [[noreturn]] void fail(ErrorSource source, std::size_t position, std::string message) const;
 
@@ -74,9 +93,17 @@ private:
     std::vector<std::pair<NodeIndex, bool>> reachableNodes;
     std::vector<std::uint8_t> instructionIsMemoUnsafe;
     std::uint32_t memoUnsafeDepth = 0;
+    std::vector<MemoContextElement> memoContextStack;
+    std::uint32_t internMemoContext();
     std::vector<std::pair<NodeIndex, std::uint32_t>> countOverrides;
     bool usesVariables = false;
     bool usesBackReferences = false;
+    bool usesRecursion = false;
+    bool patternRootStarted = false;
+    std::vector<std::uint8_t> calledGroups;
+    std::vector<std::uint32_t> groupStartPcs;
+    std::vector<std::uint32_t> subroutineCallPcs;
+    std::vector<std::size_t> subroutineMinimumLengths;
 };
 
 }

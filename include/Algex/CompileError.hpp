@@ -27,4 +27,6 @@ private:
     std::string errorMessage;
 };
 
+std::string describeAtPosition(std::string_view heading, ErrorSource source, std::size_t position, std::string_view message, std::string_view patternText, std::string_view conditionText);
+
 }

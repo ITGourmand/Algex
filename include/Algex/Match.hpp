@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace Algex {
@@ -15,7 +16,18 @@ struct CompiledPattern;
 
 struct VariableValue {
     std::string name;
-    Integer value = 0;
+    std::variant<Integer, std::string, std::vector<Integer>, std::vector<std::string>> value;
+
+    [[nodiscard]] bool holdsText() const { return std::holds_alternative<std::string>(value); }
+    [[nodiscard]] bool holdsIntegerList() const { return std::holds_alternative<std::vector<Integer>>(value); }
+    [[nodiscard]] bool holdsTextList() const { return std::holds_alternative<std::vector<std::string>>(value); }
+    [[nodiscard]] bool holdsInteger() const { return std::holds_alternative<Integer>(value); }
+    [[nodiscard]] Integer integer() const { return std::get<Integer>(value); }
+    [[nodiscard]] const std::string& text() const { return std::get<std::string>(value); }
+    [[nodiscard]] const std::vector<Integer>& integerList() const { return std::get<std::vector<Integer>>(value); }
+    [[nodiscard]] const std::vector<std::string>& textList() const { return std::get<std::vector<std::string>>(value); }
+    [[nodiscard]] std::string describeValue() const;
+    [[nodiscard]] std::string describe() const;
 };
 
 class Match {
@@ -33,6 +45,9 @@ public:
     [[nodiscard]] std::optional<std::pair<std::size_t, std::size_t>> groupSpan(std::size_t index) const;
 
     [[nodiscard]] std::optional<Integer> variable(std::string_view name) const;
+    [[nodiscard]] std::optional<std::string_view> textVariable(std::string_view name) const;
+    [[nodiscard]] const std::vector<Integer>* integerListVariable(std::string_view name) const;
+    [[nodiscard]] const std::vector<std::string>* textListVariable(std::string_view name) const;
     [[nodiscard]] const std::vector<VariableValue>& variables() const { return variableValues; }
 
 private:

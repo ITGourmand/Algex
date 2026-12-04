@@ -1,0 +1,42 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.4"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "algex"
+dynamic = ["version"]
+description = "Regular expressions extended with algebraic variables, typed captures and conditions"
+requires-python = ">=3.9"
+classifiers = [
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Topic :: Text Processing",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.version = ">=3.30"
+wheel.packages = []
+wheel.py-api = "cp312"
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "../../VERSION"
+regex = '(?P<value>\d+\.\d+\.\d+\S*)'
+
+[tool.cibuildwheel]
+build-verbosity = 1
+skip = ["*-win32", "*_i686"]
+test-requires = ["pytest"]
+test-command = "pytest -q {package}/tests"
+
+[tool.cibuildwheel.macos.environment]
+MACOSX_DEPLOYMENT_TARGET = "13.3"
+
+[tool.cibuildwheel.windows.environment]
+CMAKE_GENERATOR = "Visual Studio 17 2022"
+CMAKE_GENERATOR_TOOLSET = "ClangCL"

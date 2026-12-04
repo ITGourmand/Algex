@@ -23,7 +23,7 @@ std::optional<AffineForm> AffineForm::ofDefinition(VariableIndex defined, const 
         return std::nullopt;
     }
     AffineForm definedVariable;
-    definedVariable.terms.push_back(Term{defined, 1});
+    definedVariable.termList.push_back(Term{defined, 1});
     return combine(*expression, definedVariable, -1);
 }
 
@@ -31,7 +31,7 @@ AffineSolution AffineForm::solveForZero(VariableIndex unknown, const Integer* va
 {
     Integer unknownCoefficient = 0;
     Integer knownPart = constant;
-    for (const Term& term : terms) {
+    for (const Term& term : termList) {
         if (term.variable == unknown) {
             unknownCoefficient = term.coefficient;
             continue;
@@ -59,6 +59,9 @@ AffineSolution AffineForm::solveForZero(VariableIndex unknown, const Integer* va
 std::optional<AffineForm> AffineForm::of(const ExpressionTree& tree, ExpressionNodeIndex index, const VariableTable& variables)
 {
     const ExpressionNode& node = tree.node(index);
+    if (node.valueKind != ValueKind::Integer && node.valueKind != ValueKind::Unknown) {
+        return std::nullopt;
+    }
     switch (node.kind) {
     case ExpressionNodeKind::IntegerLiteral: {
         AffineForm form;
@@ -67,17 +70,19 @@ std::optional<AffineForm> AffineForm::of(const ExpressionTree& tree, ExpressionN
     }
     case ExpressionNodeKind::Variable: {
         const auto variable = variables.find(node.variableName);
-        if (!variable) {
+        if (!variable || variables.holdsText(*variable) || variables.isList(*variable)) {
             return std::nullopt;
         }
         AffineForm form;
-        form.terms.push_back(Term{*variable, 1});
+        form.termList.push_back(Term{*variable, 1});
         return form;
     }
     case ExpressionNodeKind::Negation: {
         const auto operand = of(tree, node.operands[0], variables);
         return operand ? operand->scaledBy(-1) : std::nullopt;
     }
+    case ExpressionNodeKind::UnaryPlus:
+        return of(tree, node.operands[0], variables);
     case ExpressionNodeKind::Addition:
     case ExpressionNodeKind::Subtraction: {
         const auto left = of(tree, node.operands[0], variables);
@@ -116,16 +121,30 @@ std::optional<AffineForm> AffineForm::combine(const AffineForm& left, const Affi
     if (!Arithmetic::addWithoutOverflow(result.constant, scaledRight->constant, result.constant)) {
         return std::nullopt;
     }
-    for (const Term& term : scaledRight->terms) {
-        const auto existing = std::ranges::find(result.terms, term.variable, &Term::variable);
-        if (existing == result.terms.end()) {
-            result.terms.push_back(term);
+    for (const Term& term : scaledRight->termList) {
+        const auto existing = std::ranges::find(result.termList, term.variable, &Term::variable);
+        if (existing == result.termList.end()) {
+            result.termList.push_back(term);
         } else if (!Arithmetic::addWithoutOverflow(existing->coefficient, term.coefficient, existing->coefficient)) {
             return std::nullopt;
         }
     }
-    std::erase_if(result.terms, [](const Term& term) { return term.coefficient == 0; });
+    std::erase_if(result.termList, [](const Term& term) { return term.coefficient == 0; });
     return result;
+}
+
+std::optional<AffineForm> AffineForm::shifted(Integer delta) const
+{
+    AffineForm result = *this;
+    if (!Arithmetic::addWithoutOverflow(result.constant, delta, result.constant)) {
+        return std::nullopt;
+    }
+    return result;
+}
+
+bool AffineForm::mentions(VariableIndex variable) const
+{
+    return std::ranges::any_of(termList, [variable](const Term& term) { return term.variable == variable; });
 }
 
 std::optional<AffineForm> AffineForm::scaledBy(Integer factor) const
@@ -134,13 +153,13 @@ std::optional<AffineForm> AffineForm::scaledBy(Integer factor) const
     if (!Arithmetic::multiplyWithoutOverflow(constant, factor, result.constant)) {
         return std::nullopt;
     }
-    for (const Term& term : terms) {
+    for (const Term& term : termList) {
         Integer coefficient = 0;
         if (!Arithmetic::multiplyWithoutOverflow(term.coefficient, factor, coefficient)) {
             return std::nullopt;
         }
         if (coefficient != 0) {
-            result.terms.push_back(Term{term.variable, coefficient});
+            result.termList.push_back(Term{term.variable, coefficient});
         }
     }
     return result;
