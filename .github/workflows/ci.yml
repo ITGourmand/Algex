@@ -105,7 +105,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       - name: make all
         run: |
           nix develop --command make -j"$(nproc)" all
