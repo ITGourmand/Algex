@@ -108,6 +108,7 @@ BUILDS_EXPORTS    := $(if $(filter linux,$(TARGET_OS)),$(if $(SANITIZE)$(VARIANT
 ifeq ($(TARGET_OS), linux)
     PYTHON_CONFIGURATION := $(shell $(PYTHON) -c "import nanobind, os, sys, sysconfig; free = bool(sysconfig.get_config_var('Py_GIL_DISABLED')); print(os.path.dirname(nanobind.__file__), sysconfig.get_paths()['include'], sysconfig.get_config_var('EXT_SUFFIX'), int(sys.version_info >= (3, 12) and not free), int(free))" 2>/dev/null)
     EMXX_VERSION := $(shell $(EMXX) -dumpversion 2>/dev/null)
+    NODE := $(or $(NODE),$(shell command -v node 2>/dev/null))
 endif
 NANOBIND_DIR      := $(word 1,$(PYTHON_CONFIGURATION))
 PYTHON_INCLUDE    := $(word 2,$(PYTHON_CONFIGURATION))
@@ -258,12 +259,15 @@ endif
 ifeq ($(EMXX_USABLE),)
 web web-test:
 	@echo "❌ export/WEB needs Emscripten >= $(EMXX_MINIMUM_VERSION) ($(if $(EMXX_VERSION),found $(EMXX_VERSION),$(EMXX) not found)): run inside \"nix develop\""; exit 1
+else ifeq ($(NODE),)
+web web-test:
+	@echo "❌ export/WEB needs Node.js to inline the playground and run the tests: run inside \"nix develop\""; exit 1
 else
 web: $(WEB_CORE) $(WEB_FILES) $(WEB_PLAYGROUND) $(WEB_PACKAGE_JSON)
 
 web-test: web
 	@echo "🌐 WebAssembly tests [$(WEB_BIN_DIR)]"
-	@ALGEX_WEB_MODULE=$(abspath $(WEB_BIN_DIR)/algex.mjs) node --test $(wildcard $(WEB_EXPORT_DIR)/tests/*.test.mjs)
+	@ALGEX_WEB_MODULE=$(abspath $(WEB_BIN_DIR)/algex.mjs) $(NODE) --test $(wildcard $(WEB_EXPORT_DIR)/tests/*.test.mjs)
 endif
 
 endif
@@ -322,7 +326,7 @@ $(WEB_BIN_DIR)/%: $(WEB_EXPORT_DIR)/playground/%
 
 $(WEB_PLAYGROUND): $(WEB_EXPORT_DIR)/tools/SingleFilePlayground.mjs $(WEB_CORE) $(WEB_FILES)
 	@echo "🌐 Inlining the playground -> $@"
-	node $< $(WEB_BIN_DIR) $@
+	$(NODE) $< $(WEB_BIN_DIR) $@
 
 $(WEB_PACKAGE_JSON): $(WEB_EXPORT_DIR)/package.json $(VERSION_FILE)
 	sed 's/"version": "[^"]*"/"version": "$(VERSION)"/' $< > $@

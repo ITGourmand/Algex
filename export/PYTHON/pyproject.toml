@@ -35,7 +35,7 @@ test-requires = ["pytest"]
 test-command = "pytest -q {package}/tests"
 
 [tool.cibuildwheel.macos.environment]
-MACOSX_DEPLOYMENT_TARGET = "13.3"
+MACOSX_DEPLOYMENT_TARGET = "14.0"
 
 [tool.cibuildwheel.windows.environment]
 CMAKE_GENERATOR = "Visual Studio 17 2022"
