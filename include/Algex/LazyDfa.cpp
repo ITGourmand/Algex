@@ -29,60 +29,95 @@ void LazyDfa::beginRun()
 DfaVerdict LazyDfa::matchesWhole(std::string_view text)
 {
     beginRun();
-    StateId state = startState();
+    EncodedState state = startState();
+    const std::uint8_t* classOf = nfa->byteClassOf.data();
+    const EncodedState* table = transitions.data();
     for (const char character : text) {
-        state = step(state, static_cast<unsigned char>(character));
-        if (state == gaveUpState) {
-            return DfaVerdict::GaveUp;
+        const std::uint8_t byteClass = classOf[static_cast<unsigned char>(character)];
+        EncodedState next = table[static_cast<std::uint32_t>(state & rowMask) + byteClass];
+        if (next < 0) {
+            next = computeTransition(state, byteClass);
+            if (next < 0) {
+                return DfaVerdict::GaveUp;
+            }
+            table = transitions.data();
         }
-        if ((stateFlags[static_cast<std::size_t>(state)] & deadFlag) != 0) {
+        state = next;
+        if ((state & deadBit) != 0) {
             return DfaVerdict::Rejected;
         }
     }
-    return (stateFlags[static_cast<std::size_t>(state)] & acceptingFlag) != 0 ? DfaVerdict::Accepted : DfaVerdict::Rejected;
+    return (state & acceptingBit) != 0 ? DfaVerdict::Accepted : DfaVerdict::Rejected;
 }
 
-DfaVerdict LazyDfa::containsMatch(std::string_view text, std::size_t from)
+DfaVerdict LazyDfa::findEarliestMatchEnd(std::string_view text, std::size_t from, std::size_t& end)
 {
     beginRun();
-    StateId state = startState();
-    if ((stateFlags[static_cast<std::size_t>(state)] & acceptingFlag) != 0) {
+    EncodedState state = startState();
+    if ((state & acceptingBit) != 0) {
+        end = from;
         return DfaVerdict::Accepted;
     }
+    const auto* bytes = reinterpret_cast<const unsigned char*>(text.data());
+    const std::uint8_t* classOf = nfa->byteClassOf.data();
+    const EncodedState* table = transitions.data();
     for (std::size_t position = from; position < text.size(); ++position) {
-        state = step(state, static_cast<unsigned char>(text[position]));
-        if (state == gaveUpState) {
-            return DfaVerdict::GaveUp;
+        const std::uint8_t byteClass = classOf[bytes[position]];
+        EncodedState next = table[static_cast<std::uint32_t>(state & rowMask) + byteClass];
+        if (next < 0) {
+            next = computeTransition(state, byteClass);
+            if (next < 0) {
+                return DfaVerdict::GaveUp;
+            }
+            table = transitions.data();
         }
-        if ((stateFlags[static_cast<std::size_t>(state)] & acceptingFlag) != 0) {
+        state = next;
+        if ((state & acceptingBit) != 0) {
+            end = position + 1;
             return DfaVerdict::Accepted;
         }
     }
     return DfaVerdict::Rejected;
 }
 
-bool LazyDfa::markMatchStarts(std::string_view text, std::size_t from, std::vector<std::uint64_t>& starts)
+bool LazyDfa::markMatchStarts(std::string_view text, std::size_t from, std::size_t to, std::vector<std::uint64_t>& starts)
 {
     beginRun();
-    starts.assign(text.size() / 64 + 1, 0);
-    const auto mark = [&](std::size_t position) { starts[position / 64] |= std::uint64_t{1} << (position % 64); };
-    StateId state = startState();
-    if ((stateFlags[static_cast<std::size_t>(state)] & acceptingFlag) != 0) {
-        mark(text.size());
-    }
-    for (std::size_t position = text.size(); position-- > from;) {
-        state = step(state, static_cast<unsigned char>(text[position]));
-        if (state == gaveUpState) {
-            return false;
+    starts.assign((to - from) / 64 + 1, 0);
+    EncodedState state = startState();
+    std::uint64_t* words = starts.data();
+    words[(to - from) / 64] |= static_cast<std::uint64_t>(static_cast<std::uint32_t>(state) >> 30) << ((to - from) % 64);
+    const auto* bytes = reinterpret_cast<const unsigned char*>(text.data()) + from;
+    const std::uint8_t* classOf = nfa->byteClassOf.data();
+    const EncodedState* table = transitions.data();
+    std::size_t offset = to - from;
+    while (offset > 0) {
+        const std::size_t wordStart = (offset - 1) & ~std::size_t{63};
+        std::uint64_t acceptedBits = 0;
+        while (offset > wordStart) {
+            --offset;
+            const std::uint8_t byteClass = classOf[bytes[offset]];
+            EncodedState next = table[static_cast<std::uint32_t>(state & rowMask) + byteClass];
+            if (next < 0) {
+                next = computeTransition(state, byteClass);
+                if (next < 0) {
+                    return false;
+                }
+                table = transitions.data();
+            }
+            state = next;
+            acceptedBits |= static_cast<std::uint64_t>(static_cast<std::uint32_t>(state) >> 30) << (offset & 63);
+            if ((state & deadBit) != 0) {
+                offset = 0;
+                break;
+            }
         }
-        if ((stateFlags[static_cast<std::size_t>(state)] & acceptingFlag) != 0) {
-            mark(position);
-        }
+        words[wordStart / 64] |= acceptedBits;
     }
     return true;
 }
 
-LazyDfa::StateId LazyDfa::startState()
+LazyDfa::EncodedState LazyDfa::startState()
 {
     if (cachedStart == unknownState) {
         pending.assign(1, nfa->start);
@@ -92,21 +127,22 @@ LazyDfa::StateId LazyDfa::startState()
     return cachedStart;
 }
 
-LazyDfa::StateId LazyDfa::step(StateId state, unsigned char byte)
-{
-    const std::uint8_t byteClass = nfa->byteClassOf[byte];
-    const StateId known = transitions[static_cast<std::size_t>(state) * classCount + byteClass];
-    return known != unknownState ? known : computeTransition(state, byteClass);
-}
-
-LazyDfa::StateId LazyDfa::computeTransition(StateId state, std::uint8_t byteClass)
+LazyDfa::EncodedState LazyDfa::computeTransition(EncodedState state, std::uint8_t byteClass)
 {
     const unsigned char representative = nfa->representativeOfClass[byteClass];
+    const std::size_t row = static_cast<std::size_t>(state & rowMask);
     pending.clear();
-    for (const std::uint32_t nfaState : stateSets[static_cast<std::size_t>(state)]) {
+    for (const std::uint32_t nfaState : stateSets[row / classCount]) {
         const NfaState& candidate = nfa->states[nfaState];
         if (candidate.kind == NfaStateKind::ConsumeByte && nfa->byteSets[candidate.byteSet].contains(representative)) {
             pending.push_back(candidate.next);
+        } else if (candidate.kind == NfaStateKind::ConsumeByteRanges) {
+            const ByteRangeTransition* first = nfa->rangeTransitions.data() + candidate.firstRangeTransition;
+            const ByteRangeTransition* last = first + candidate.rangeTransitionCount;
+            const ByteRangeTransition* found = std::upper_bound(first, last, representative, [](unsigned char byte, const ByteRangeTransition& transition) { return byte < transition.first; });
+            if (found != first && std::prev(found)->last >= representative) {
+                pending.push_back(std::prev(found)->next);
+            }
         }
     }
     if (mode == Mode::Unanchored) {
@@ -114,9 +150,9 @@ LazyDfa::StateId LazyDfa::computeTransition(StateId state, std::uint8_t byteClas
     }
     closeOver(pending);
     const std::size_t epochBefore = cacheEpoch;
-    const StateId target = intern(scratchSet);
+    const EncodedState target = intern(scratchSet);
     if (target != gaveUpState && cacheEpoch == epochBefore) {
-        transitions[static_cast<std::size_t>(state) * classCount + byteClass] = target;
+        transitions[row + byteClass] = target;
     }
     return target;
 }
@@ -138,6 +174,7 @@ void LazyDfa::closeOver(std::vector<std::uint32_t>& seeds)
         const NfaState& state = nfa->states[current];
         switch (state.kind) {
         case NfaStateKind::ConsumeByte:
+        case NfaStateKind::ConsumeByteRanges:
         case NfaStateKind::Match:
             scratchSet.push_back(current);
             break;
@@ -153,7 +190,7 @@ void LazyDfa::closeOver(std::vector<std::uint32_t>& seeds)
     std::ranges::sort(scratchSet);
 }
 
-LazyDfa::StateId LazyDfa::intern(const std::vector<std::uint32_t>& closedSet)
+LazyDfa::EncodedState LazyDfa::intern(const std::vector<std::uint32_t>& closedSet)
 {
     scratchKey.assign(reinterpret_cast<const char*>(closedSet.data()), closedSet.size() * sizeof(std::uint32_t));
     if (const auto found = stateIndex.find(scratchKey); found != stateIndex.end()) {
@@ -167,19 +204,17 @@ LazyDfa::StateId LazyDfa::intern(const std::vector<std::uint32_t>& closedSet)
         clearCache();
         return intern(kept);
     }
-    const auto added = static_cast<StateId>(stateSets.size());
-    stateSets.push_back(closedSet);
     const bool accepting = std::ranges::any_of(closedSet, [this](std::uint32_t nfaState) { return nfa->states[nfaState].kind == NfaStateKind::Match; });
-    stateFlags.push_back(static_cast<std::uint8_t>((accepting ? acceptingFlag : 0) | (closedSet.empty() ? deadFlag : 0)));
+    const auto encoded = static_cast<EncodedState>(stateSets.size() * classCount) | (accepting ? acceptingBit : 0) | (closedSet.empty() ? deadBit : 0);
+    stateSets.push_back(closedSet);
     transitions.resize(transitions.size() + classCount, unknownState);
-    stateIndex.emplace(scratchKey, added);
-    return added;
+    stateIndex.emplace(scratchKey, encoded);
+    return encoded;
 }
 
 void LazyDfa::clearCache()
 {
     stateSets.clear();
-    stateFlags.clear();
     transitions.clear();
     stateIndex.clear();
     cachedStart = unknownState;

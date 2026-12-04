@@ -88,14 +88,41 @@ std::optional<Match> Pattern::findFirst(std::string_view text, std::size_t from,
 
 std::vector<Match> Pattern::findAll(std::string_view text, MatchLimits limits) const
 {
-    BacktrackingMachine& machine = machineFor(compiled, limits);
     std::vector<Match> matches;
-    std::size_t from = 0;
-    while (from <= text.size() && machine.searchFrom(text, from, true, !matches.empty())) {
-        matches.push_back(matchFrom(text, machine, compiled));
-        from = machine.matchEnd() == machine.matchStart() ? machine.matchEnd() + 1 : machine.matchEnd();
+    MatchCursor cursor = findEach(text, 0, limits);
+    while (std::optional<Match> match = cursor.next()) {
+        matches.push_back(std::move(*match));
     }
     return matches;
+}
+
+MatchCursor Pattern::findEach(std::string_view text, std::size_t from, MatchLimits limits) const
+{
+    return MatchCursor(compiled, text, from, limits);
+}
+
+MatchCursor::MatchCursor(std::shared_ptr<const CompiledPattern> compiledPattern, std::string_view text, std::size_t from, MatchLimits matchLimits)
+    : compiled(std::move(compiledPattern))
+    , subject(text)
+    , position(from)
+    , limits(matchLimits)
+{
+}
+
+std::optional<Match> MatchCursor::next()
+{
+    if (position > subject.size()) {
+        return std::nullopt;
+    }
+    BacktrackingMachine& machine = machineFor(compiled, limits);
+    const SearchContinuation continuation = started ? SearchContinuation::ContinuesEnumeration : SearchContinuation::StartsEnumeration;
+    started = true;
+    if (!machine.searchFrom(subject, position, true, continuation)) {
+        position = subject.size() + 1;
+        return std::nullopt;
+    }
+    position = machine.matchEnd() == machine.matchStart() ? machine.matchEnd() + 1 : machine.matchEnd();
+    return matchFrom(subject, machine, compiled);
 }
 
 Explanation Pattern::explain(std::string_view text, MatchLimits limits) const

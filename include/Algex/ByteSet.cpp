@@ -1,5 +1,7 @@
 #include "Algex/ByteSet.hpp"
 
+#include "Algex/Unicode.hpp"
+
 #include <bit>
 #include <format>
 
@@ -246,14 +248,36 @@ std::string describeByte(unsigned char byte)
     return std::format("\\x{:02X}", static_cast<unsigned int>(byte));
 }
 
+std::string displayText(std::string_view bytes)
+{
+    std::string shown;
+    for (std::size_t position = 0; position < bytes.size();) {
+        const std::size_t start = position;
+        if (static_cast<unsigned char>(bytes[start]) >= 0x80) {
+            const auto codePoint = decodeUtf8CodePoint(bytes, position);
+            if (codePoint && *codePoint >= 0xA0) {
+                shown.append(bytes.substr(start, position - start));
+                continue;
+            }
+            position = start;
+        }
+        shown += describeByte(static_cast<unsigned char>(bytes[position++]));
+    }
+    return shown;
+}
+
+std::string describeCharacterAt(std::string_view text, std::size_t position)
+{
+    std::size_t end = position;
+    if (decodeUtf8CodePoint(text, end)) {
+        return displayText(text.substr(position, end - position));
+    }
+    return describeByte(static_cast<unsigned char>(text[position]));
+}
+
 std::string quoteForDisplay(std::string_view bytes)
 {
-    std::string quoted = "\"";
-    for (char character : bytes) {
-        quoted += describeByte(static_cast<unsigned char>(character));
-    }
-    quoted += '"';
-    return quoted;
+    return std::format("\"{}\"", displayText(bytes));
 }
 
 }

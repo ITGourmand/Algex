@@ -1,7 +1,8 @@
-name: Playground
+name: Playground and documentation
 
-# Puts the single-file playground of a release on GitHub Pages, as its index.html. Called by the release workflow
-# after each final release; Run workflow redeploys any release (the latest one when the tag is left empty).
+# Puts a release on GitHub Pages: its single-file playground as index.html, and the documentation of docs/, built at the
+# release's tag, under docs/. Called by the release workflow after each final release; Run workflow redeploys any
+# release (the latest one when the tag is left empty).
 on:
   workflow_dispatch:
     inputs:
@@ -31,22 +32,40 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Download the playground of the release
+      - name: Resolve the release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          gh release download ${TAG:+"$TAG"} --repo "$GITHUB_REPOSITORY" --pattern 'algex-*-playground.html' --dir dist
-          playgrounds=(dist/algex-*-playground.html)
+          tag=${TAG:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Deploying **$tag**" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+      - name: The playground of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'algex-*-playground.html' --dir "$RUNNER_TEMP/release"
+          playgrounds=("$RUNNER_TEMP"/release/algex-*-playground.html)
           if [ "${#playgrounds[@]}" -ne 1 ]; then
             echo "::error::expected one playground in the release, found ${#playgrounds[@]}"
             exit 1
           fi
-          mkdir site
-          cp "${playgrounds[0]}" site/index.html
-          echo "Deploying **$(basename "${playgrounds[0]}")**" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-pages-artifact@v4
+          mkdir -p "$RUNNER_TEMP/site"
+          cp "${playgrounds[0]}" "$RUNNER_TEMP/site/index.html"
+      - name: The documentation, as of the release
+        run: |
+          if [ -f docs/tools/BuildSite.mjs ]; then
+            node docs/tools/BuildSite.mjs docs "$RUNNER_TEMP/site/docs" "$(cat VERSION)"
+          else
+            echo "::notice::this release predates docs/: only the playground is deployed"
+          fi
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
-          path: site
+          path: ${{ runner.temp }}/site
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

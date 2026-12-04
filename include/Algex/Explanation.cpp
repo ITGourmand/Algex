@@ -32,8 +32,10 @@ std::string_view describeAnchorExpectation(AnchorKind anchor)
     case AnchorKind::EndOfLine:
         return "a line end is expected here";
     case AnchorKind::WordBoundary:
+    case AnchorKind::UnicodeWordBoundary:
         return "a word boundary is expected here";
     case AnchorKind::NotWordBoundary:
+    case AnchorKind::NotUnicodeWordBoundary:
         return "no word boundary may occur here";
     }
     return "anchor not satisfied";
@@ -79,7 +81,7 @@ private:
         case FailureKind::UnconsumedText: {
             const std::string_view rest = subject.substr(record.position);
             return std::format("the pattern ended with {} left: {}",
-                countOf(static_cast<Integer>(rest.size()), "character", "characters"),
+                countOf(static_cast<Integer>(countCharacters(rest)), "character", "characters"),
                 quoteForDisplay(rest.substr(0, contextRadius)));
         }
         case FailureKind::LookAroundRejected:
@@ -211,6 +213,9 @@ private:
         case Opcode::MatchByteSet:
         case Opcode::RepeatByteSet:
             return program.byteSets[instruction.operand].describe();
+        case Opcode::MatchCodePointSet:
+        case Opcode::RepeatCodePointSet:
+            return program.codePointMatchers[instruction.operand].members().describe();
         case Opcode::MatchLiteral:
         case Opcode::RepeatLiteral:
             return quoteForDisplay(program.literals[instruction.operand]);
@@ -226,7 +231,7 @@ private:
         if (position >= subject.size()) {
             return "the end of the text";
         }
-        return std::format("'{}'", describeByte(static_cast<unsigned char>(subject[position])));
+        return std::format("'{}'", describeCharacterAt(subject, position));
     }
 
     [[nodiscard]] std::string constraintLabel(ConstraintIndex index) const
@@ -306,24 +311,21 @@ private:
     const Program& program;
 };
 
+std::size_t characterBoundaryAtOrBefore(std::string_view text, std::size_t position)
+{
+    for (int step = 0; step < 3 && position > 0 && position < text.size() && (static_cast<unsigned char>(text[position]) & 0xC0) == 0x80; ++step) {
+        --position;
+    }
+    return position;
+}
+
 std::string renderContext(std::string_view subject, std::size_t position)
 {
-    const std::size_t first = position > contextRadius ? position - contextRadius : 0;
-    const std::size_t last = std::min(subject.size(), position + contextRadius);
-    std::string rendered = first > 0 ? "…" : "";
-    for (std::size_t index = first; index < last; ++index) {
-        if (index == position) {
-            rendered += "▸";
-        }
-        rendered += describeByte(static_cast<unsigned char>(subject[index]));
-    }
-    if (position >= last) {
-        rendered += "▸";
-    }
-    if (last < subject.size()) {
-        rendered += "…";
-    }
-    return rendered;
+    const std::size_t first = characterBoundaryAtOrBefore(subject, position > contextRadius ? position - contextRadius : 0);
+    const std::size_t last = characterBoundaryAtOrBefore(subject, std::min(subject.size(), position + contextRadius));
+    const std::size_t marker = std::clamp(position, first, std::max(first, last));
+    return std::format("{}{}▸{}{}", first > 0 ? "…" : "", displayText(subject.substr(first, marker - first)), displayText(subject.substr(marker, last > marker ? last - marker : 0)),
+        last < subject.size() ? "…" : "");
 }
 
 }
@@ -343,7 +345,10 @@ Explanation Explanation::ofFailure(std::string_view subject, const CompiledPatte
     explanation.blockedAt = report.furthestPosition;
     const FailureDescriber describer(subject, pattern);
     for (const FailureRecord& record : report.records) {
-        explanation.reasons.push_back(describer.describe(record));
+        ExplanationDetail detail = describer.describe(record);
+        if (std::ranges::none_of(explanation.reasons, [&](const ExplanationDetail& known) { return known.reason == detail.reason && known.variableLines == detail.variableLines; })) {
+            explanation.reasons.push_back(std::move(detail));
+        }
     }
     if (explanation.reasons.empty()) {
         explanation.reasons.push_back(ExplanationDetail{"no path through the pattern can match", {}});
@@ -368,7 +373,7 @@ std::string Explanation::toText() const
     if (match) {
         return std::format("✓ {} {}\n", quoteForDisplay(subject), summary());
     }
-    std::string text = std::format("✗ {} does not match — blocked at position {}\n  {}\n", quoteForDisplay(subject.substr(0, 80)), countCharacters(std::string_view(subject).substr(0, blockedAt)), renderContext(subject, blockedAt));
+    std::string text = std::format("✗ {} does not match — blocked at position {}\n  {}\n", quoteForDisplay(subject.substr(0, characterBoundaryAtOrBefore(subject, std::min<std::size_t>(subject.size(), 80)))), countCharacters(std::string_view(subject).substr(0, blockedAt)), renderContext(subject, blockedAt));
     for (const ExplanationDetail& detail : reasons) {
         text += std::format("  • {}\n", detail.reason);
         if (detail.variableLines.empty()) {

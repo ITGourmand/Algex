@@ -19,7 +19,7 @@ test('compile exposes the pattern', () => {
     assert.ok(pattern instanceof Pattern);
     assert.equal(pattern.source, 'a{n}(?<tail>b+)');
     assert.equal(pattern.where, 'n > 1');
-    assert.deepEqual(pattern.flags, { ignoreCase: true, multiline: false, dotAll: false, extended: false });
+    assert.deepEqual(pattern.flags, { ignoreCase: true, multiline: false, dotAll: false, extended: false, unicode: true });
     assert.deepEqual(pattern.variables, ['n']);
     assert.deepEqual(pattern.groupNames, ['', 'tail']);
     assert.equal(pattern.groupCount, 1);
@@ -67,7 +67,7 @@ test('groups that did not participate are undefined', () => {
     assert.equal(match.indices[2], undefined);
 });
 
-test('offsets are UTF-16 indices while matching reads bytes', () => {
+test('offsets are UTF-16 indices', () => {
     const pattern = algex.compile(netstring);
     const text = 'é 2:ab,';
     const match = pattern.search(text);
@@ -75,10 +75,11 @@ test('offsets are UTF-16 indices while matching reads bytes', () => {
     assert.equal(text.slice(match.index, match.end), match[0]);
     const astral = '😀2:ab,';
     assert.deepEqual([pattern.search(astral).index, pattern.search(astral).end], [2, 7]);
-    assert.equal(pattern.matchWhole('2:é,').groups.data, 'é');
-    assert.equal(pattern.matchWhole('1:é,'), null);
+    assert.equal(pattern.matchWhole('1:é,').groups.data, 'é');
+    assert.equal(pattern.matchWhole('2:é,'), null);
     assert.deepEqual(pattern.search('é1:a,1:b,', { from: 5 }).indices[0], [5, 9]);
-    assert.equal(algex.compile(String.raw`(?<w>[^!]+)!`, { where: 'len(w) == 4' }).matchWhole('😀!').variables.w, '😀');
+    assert.equal(algex.compile(String.raw`(?<w>[^!]+)!`, { where: 'len(w) == 1' }).matchWhole('😀!').variables.w, '😀');
+    assert.equal(algex.compile(String.raw`(?<w>[^!]+)!`, { where: 'len(w) == 4', unicode: false }).matchWhole('😀!').variables.w, '😀');
 });
 
 test('explanations', () => {
@@ -160,4 +161,17 @@ test('memory grows and is reclaimed', () => {
 
 test('disassemble', () => {
     assert.match(algex.compile('ab').disassemble(), /Match/);
+});
+
+test('characters by default, bytes with unicode: false; positions stay UTF-16 indices', () => {
+    assert.equal(algex.compile('.{3}').testWhole('été'), true);
+    assert.equal(algex.compile('.{3}', { unicode: false }).testWhole('été'), false);
+    const pattern = algex.compile(String.raw`(?<n>\d+):(?<data>.{n}),`);
+    assert.equal(pattern.flags.unicode, true);
+    const matches = pattern.findAll('3:été,2:😀!,');
+    assert.deepEqual(matches.map((match) => [match.index, match.end, match.groups.data, match.variables.n]), [[0, 6, 'été', 3], [6, 12, '😀!', 2]]);
+    assert.equal(algex.compile('ÉTÉ', { ignoreCase: true }).testWhole('été'), true);
+    assert.equal(algex.compile(String.raw`(?<w>\w+) (?<n>\d+)`, { where: 'n == len(w)' }).testWhole('déjà 4'), true);
+    assert.equal(algex.compile(String.raw`\b\p{Lu}\p{Ll}+\b`).search('à Paris').index, 2);
+    assert.equal(algex.compile(String.raw`(?<=é)x`).search('éx').index, 1);
 });

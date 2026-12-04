@@ -1,0 +1,35 @@
+# nanobind.stubgen replacement rules for algex._algex: overloads that the bindings cannot express.
+
+_algex\.__prefix__$:
+    \from typing import Any, AnyStr, Literal, TypeVar, overload
+    _Default = TypeVar("_Default")
+
+Match\.group$:
+    @overload
+    def group(self, group: Literal[0] = 0, /) -> AnyStr:
+        \doc
+    @overload
+    def group(self, group: int | str, /) -> AnyStr | Any: ...
+    @overload
+    def group(self, group1: int | str, group2: int | str, /, *groups: int | str) -> tuple[AnyStr | Any, ...]: ...
+
+Match\.__getitem__$:
+    @overload
+    def __getitem__(self, group: Literal[0], /) -> AnyStr:
+        \doc
+    @overload
+    def __getitem__(self, group: int | str, /) -> AnyStr | Any: ...
+
+Match\.groups$:
+    @overload
+    def groups(self) -> tuple[AnyStr | Any, ...]:
+        \doc
+    @overload
+    def groups(self, default: _Default) -> tuple[AnyStr | _Default, ...]: ...
+
+Match\.groupdict$:
+    @overload
+    def groupdict(self) -> dict[str, AnyStr | Any]:
+        \doc
+    @overload
+    def groupdict(self, default: _Default) -> dict[str, AnyStr | _Default]: ...

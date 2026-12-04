@@ -32,6 +32,12 @@
             ]
         },
         {
+            "label": "Algex: compilation database (IntelliSense)",
+            "type": "shell",
+            "command": "make compile-commands",
+            "problemMatcher": []
+        },
+        {
             "label": "Algex: tests (every suite)",
             "type": "shell",
             "command": "make test -j",
@@ -83,6 +89,12 @@
             "type": "shell",
             "command": "make web -j && python3 -m http.server -d .build/web/bin 8000",
             "isBackground": true,
+            "problemMatcher": []
+        },
+        {
+            "label": "Algex: documentation site (make docs)",
+            "type": "shell",
+            "command": "make docs && make docs-test",
             "problemMatcher": []
         }
     ]

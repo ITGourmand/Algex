@@ -4,6 +4,7 @@
 #include "Algex/ByteSet.hpp"
 #include "Algex/CompileError.hpp"
 #include "Algex/ExpressionSyntax.hpp"
+#include "Algex/Unicode.hpp"
 #include "Algex/VariableTable.hpp"
 
 #include <expected>
@@ -18,6 +19,7 @@ enum class PatternNodeKind : unsigned char {
     Empty,
     Literal,
     ByteClass,
+    CodePointClass,
     Sequence,
     Alternation,
     Group,
@@ -39,6 +41,8 @@ enum class AnchorKind : unsigned char {
     EndOfLine,
     WordBoundary,
     NotWordBoundary,
+    UnicodeWordBoundary,
+    NotUnicodeWordBoundary,
 };
 
 enum class LookAroundKind : unsigned char {
@@ -80,6 +84,7 @@ struct PatternNode {
     std::string literalBytes;
     bool caseInsensitive = false;
     ByteSet byteSet;
+    CodePointSet codePoints;
     std::vector<NodeIndex> children;
     std::uint32_t captureGroup = 0;
     std::string referencedGroupName;
@@ -109,6 +114,7 @@ struct PatternSyntax {
     std::uint32_t captureGroupCount = 0;
     std::vector<std::string> captureGroupNames{""};
     std::vector<EmbeddedExpression> expressions;
+    bool textInCodePoints = false;
 
     std::uint32_t addExpression(ExpressionTree tree, ExpressionRole role);
 
@@ -134,6 +140,7 @@ private:
         bool multiline = false;
         bool dotMatchesNewline = false;
         bool extendedSyntax = false;
+        bool unicode = false;
     };
 
     NodeIndex parseAlternation();
@@ -155,8 +162,25 @@ private:
         unsigned char byte = 0;
     };
 
+    struct CodePointClassElement {
+        bool isSet = false;
+        CodePointSet set;
+        char32_t codePoint = 0;
+    };
+
     ClassElement parseClassElement();
+    NodeIndex parseUnicodeBracketClass(std::size_t start, bool negated);
+    CodePointClassElement parseUnicodeClassElement();
     unsigned char parseHexadecimalByte(std::size_t escapeStart);
+    std::optional<char32_t> parseCodePointEscape(char escaped, std::size_t escapeStart);
+    struct UnicodeShorthand {
+        CodePointSet positiveSet;
+        bool negated = false;
+    };
+
+    std::optional<UnicodeShorthand> parseUnicodeShorthand(char escaped, std::size_t escapeStart);
+    CodePointSet parseUnicodePropertyName(std::size_t escapeStart, bool& negated);
+    char32_t decodePatternCodePoint(std::size_t start);
     std::string parseGroupName(char terminator);
     std::string parseCaptureGroupName();
     std::string readGroupName();
@@ -171,6 +195,9 @@ private:
     NodeIndex addNode(PatternNode node);
     NodeIndex makeLiteral(unsigned char byte, std::size_t start);
     NodeIndex makeByteClass(ByteSet set, std::size_t start);
+    NodeIndex makeCodePointLiteral(char32_t codePoint, std::size_t start);
+    NodeIndex makeCodePointClass(const CodePointSet& set, std::size_t start);
+    NodeIndex makeUnicodeShorthandClass(const UnicodeShorthand& shorthand, std::size_t start);
     NodeIndex makeAnchor(AnchorKind anchor, std::size_t start);
     void skipIgnorableWhitespace();
     void skipSpaces();

@@ -1,6 +1,7 @@
 import { AlgexBudgetError, AlgexCompileError, loadAlgex } from './algex.mjs';
 
 const backtrackingBudget = 5_000_000;
+const defaultFlags = 'u';
 const highlightedMatchLimit = 2000;
 const listedMatchLimit = 500;
 const checkedLineLimit = 1000;
@@ -8,9 +9,23 @@ const explainedLineLimit = 300;
 
 const presets = [
     {
-        name: 'Netstrings: a length, then that many bytes',
+        name: 'Netstrings: a length, then that many characters',
         pattern: String.raw`(?<n>\d+):(?<data>.{n}),`,
-        text: '3:abc,5:hello,12:hello world!,4:abc,0:,',
+        text: '3:abc,5:hello,3:été,4:déjà,2:😀!,12:hello world!,0:,',
+        mode: 'matches',
+    },
+    {
+        name: 'Netstrings counted in bytes (flag u off)',
+        pattern: String.raw`(?<n>\d+):(?<data>.{n}),`,
+        flags: '',
+        text: '3:abc,5:été,4:😀,6:déjà,3:été',
+        mode: 'matches',
+    },
+    {
+        name: 'Words of every script, with their length',
+        pattern: String.raw`\b(?<word>\p{L}+)\b`,
+        where: 'len(word) >= 5',
+        text: 'Déjà vu, naïve forêt — Ελληνικά, кириллица, 日本語のテキスト',
         mode: 'matches',
     },
     {
@@ -169,9 +184,9 @@ function patternTokens(source, variables) {
             const end = findClosing(source, index + 2, '{', '}');
             push(source.slice(index, end + 1), 'algebra');
             index = end + 1;
-        } else if (rest[0] === '\\') {
-            push(rest.slice(0, rest[1] === 'x' ? 4 : 2), 'escape');
-            index += rest[1] === 'x' ? 4 : 2;
+        } else if ((found = /^\\(?:[pP]\{[^}]*\}|[ux]\{[0-9A-Fa-f]*\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[pP][A-Za-z]|.)/su.exec(rest))) {
+            push(found[0], 'escape');
+            index += found[0].length;
         } else if (rest[0] === '[') {
             let end = index + 1;
             if (source[end] === '^') {
@@ -194,7 +209,7 @@ function patternTokens(source, variables) {
             push(found[1] + (found[2] ?? ''), variables.has(found[1]) ? 'algebra' : 'structure');
             push(found[0].slice(opening + found[1].length + (found[2] ?? '').length), 'structure');
             index += found[0].length;
-        } else if ((found = /^(\(\?(?:[:=!>]|<[=!]|[imsx-]+:?|R\)|&\w+\)|P>\w+\)|\d+\))|[()|*+?^$.])/.exec(rest))) {
+        } else if ((found = /^(\(\?(?:[:=!>]|<[=!]|[imsxu-]+:?|R\)|&\w+\)|P>\w+\)|\d+\))|[()|*+?^$.])/.exec(rest))) {
             push(found[0], 'structure');
             index += found[0].length;
         } else {
@@ -240,6 +255,7 @@ function compileIfNeeded() {
             multiline: flags.includes('m'),
             dotAll: flags.includes('s'),
             extended: flags.includes('x'),
+            unicode: flags.includes('u'),
         });
     } catch (error) {
         compileFailure = error;
@@ -504,7 +520,7 @@ function setMode(nextMode) {
     }
 }
 
-function loadState({ pattern = '', where = '', flags = '', mode: nextMode = 'matches', text = '' }) {
+function loadState({ pattern = '', where = '', flags = defaultFlags, mode: nextMode = 'matches', text = '' }) {
     ui.pattern.value = pattern;
     ui.where.value = where;
     ui.text.value = text;
@@ -520,7 +536,7 @@ function stateFromHash() {
         return null;
     }
     const state = new URLSearchParams(location.hash.slice(1));
-    return { pattern: state.get('p') ?? '', where: state.get('w') ?? '', flags: state.get('f') ?? '', mode: state.get('m') ?? 'matches', text: state.get('t') ?? '' };
+    return { pattern: state.get('p') ?? '', where: state.get('w') ?? '', flags: state.get('f') ?? defaultFlags, mode: state.get('m') ?? 'matches', text: state.get('t') ?? '' };
 }
 
 function highlightMatch(index, active) {
@@ -563,7 +579,7 @@ function wireEvents() {
     }
     ui.preset.addEventListener('change', () => {
         const preset = presets[Number(ui.preset.value)];
-        loadState({ pattern: preset.pattern, where: preset.where ?? '', flags: preset.flags ?? '', mode: preset.mode, text: preset.text });
+        loadState({ pattern: preset.pattern, where: preset.where ?? '', flags: preset.flags ?? defaultFlags, mode: preset.mode, text: preset.text });
         scheduleUpdate(0);
     });
     ui.copyLink.addEventListener('click', async () => {

@@ -147,6 +147,15 @@ void ExampleGenerator::expandNode(NodeIndex index, const Continuation* next)
             output.pop_back();
         }
         return;
+    case PatternNodeKind::CodePointClass: {
+        const std::string encoded = encodeUtf8(node.codePoints.pickPreferringPrintable(choiceFor(index)));
+        if (!node.codePoints.isEmpty() && output.size() + encoded.size() <= targetLength) {
+            output += encoded;
+            expand(next);
+            output.resize(output.size() - encoded.size());
+        }
+        return;
+    }
     case PatternNodeKind::Sequence: {
         std::vector<Continuation> chain(node.children.size());
         for (std::size_t element = 0; element < chain.size(); ++element) {
@@ -155,12 +164,13 @@ void ExampleGenerator::expandNode(NodeIndex index, const Continuation* next)
         expand(chain.empty() ? next : &chain.front());
         return;
     }
-    case PatternNodeKind::Alternation:
+    case PatternNodeKind::Alternation: {
         for (NodeIndex branch : node.children) {
             const Continuation alternative{StepKind::Node, branch, 0, 0, next};
             expand(&alternative);
         }
         return;
+    }
     case PatternNodeKind::Group:
     case PatternNodeKind::AtomicGroup:
         expandCaptureGroup(index, next);
@@ -384,9 +394,14 @@ void ExampleGenerator::offerCandidate()
     }
 }
 
+std::uint64_t ExampleGenerator::choiceFor(NodeIndex index) const
+{
+    return mixBits(roundSeed ^ mixBits((static_cast<std::uint64_t>(index) << 32) | output.size()));
+}
+
 unsigned char ExampleGenerator::pickByte(const ByteSet& set, NodeIndex index) const
 {
-    return set.pickPreferringPrintable(mixBits(roundSeed ^ mixBits((static_cast<std::uint64_t>(index) << 32) | output.size())));
+    return set.pickPreferringPrintable(choiceFor(index));
 }
 
 }

@@ -17,6 +17,7 @@
             <label class="preset-label" for="preset">Example</label>
             <select id="preset"></select>
             <button type="button" id="copy-link">Copy link</button>
+            <a class="documentation-link" href="https://itgourmand.github.io/Algex/docs/">Documentation</a>
             <span id="version" class="version"></span>
         </div>
     </header>
@@ -31,10 +32,11 @@
                 </div>
                 <span class="delimiter" aria-hidden="true">/</span>
                 <div class="flags" role="group" aria-label="Options">
-                    <button type="button" data-flag="i" aria-pressed="false" title="Ignore case (ASCII)">i</button>
+                    <button type="button" data-flag="i" aria-pressed="false" title="Ignore case (every letter with u, ASCII letters otherwise)">i</button>
                     <button type="button" data-flag="m" aria-pressed="false" title="Multiline: ^ and $ also match at line breaks">m</button>
                     <button type="button" data-flag="s" aria-pressed="false" title="Dot also matches a line break">s</button>
                     <button type="button" data-flag="x" aria-pressed="false" title="Extended: whitespace is ignored and # starts a comment">x</button>
+                    <button type="button" data-flag="u" aria-pressed="true" title="Unicode (on by default): . classes and counts take whole characters; off, they take bytes">u</button>
                 </div>
             </div>
             <div class="where-row">
@@ -66,7 +68,7 @@
     </main>
 
     <footer class="colophon">
-        <p>Everything runs in your browser, compiled to WebAssembly. Algex reads bytes: on accented letters or emoji, <code>.</code> matches one byte of the character, and <code>.{n}</code> counts bytes.</p>
+        <p>Everything runs in your browser, compiled to WebAssembly. Without <code>u</code>, Algex reads bytes: on accented letters or emoji, <code>.</code> matches one byte of the character and <code>.{n}</code> counts bytes. With <code>u</code>, <code>.</code>, classes and counts take whole characters.</p>
     </footer>
 </body>
 </html>

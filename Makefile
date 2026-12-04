@@ -4,7 +4,7 @@ ifeq ($(TARGET_OS),)
 
 all: linux windows python web
 
-linux windows:
+linux windows macos:
 	@$(MAKE) TARGET_OS=$@
 
 ifeq ($(SANITIZE)$(VARIANT),)
@@ -13,19 +13,20 @@ test:
 	@$(MAKE) TARGET_OS=windows test
 	@$(MAKE) TARGET_OS=linux python-test
 	@$(MAKE) TARGET_OS=linux web-test
+	@$(MAKE) TARGET_OS=linux docs-test
 else
 test:
 	@$(MAKE) TARGET_OS=linux test
 endif
 
-bench python web python-test web-test:
+bench python web python-test web-test compile-commands docs docs-test:
 	@$(MAKE) TARGET_OS=linux $@
 
 clean:
 	@$(MAKE) TARGET_OS=linux clean
 	@$(MAKE) TARGET_OS=windows clean
 
-.PHONY: all linux windows test bench python web python-test web-test clean
+.PHONY: all linux windows macos test bench python web python-test web-test compile-commands docs docs-test clean
 
 else
 
@@ -62,8 +63,17 @@ else ifeq ($(TARGET_OS), linux)
     STATIC_LINKING := $(shell printf 'int main() {}\n' | $(CC) -x c++ -static $(STATIC_SEARCH_PATH) -o /dev/null - > /dev/null 2>&1 && echo yes)
     LDFLAGS := $(if $(STATIC_LINKING),-static $(STATIC_SEARCH_PATH),-static-libgcc -static-libstdc++) -lpthread
     LINKAGE := $(if $(STATIC_LINKING),fully static,static C++ runtime: install the static C library for a fully static build)
+else ifeq ($(TARGET_OS), macos)
+    CC := clang++
+    WINDRES :=
+    AR := ar
+    EXE_EXT :=
+    MACOS_MINIMUM_VERSION ?= 14.0
+    CFLAGS := -std=gnu++2c -O3 -Wall -Wextra -Wpedantic -Werror -I$(INC_DIR) -mmacosx-version-min=$(MACOS_MINIMUM_VERSION)
+    LDFLAGS := -mmacosx-version-min=$(MACOS_MINIMUM_VERSION)
+    LINKAGE := only system libraries, macOS $(MACOS_MINIMUM_VERSION) or later
 else
-    $(error Unknown TARGET_OS. Use "linux" or "windows")
+    $(error Unknown TARGET_OS. Use "linux", "windows" or "macos")
 endif
 
 ifneq ($(SANITIZE),)
@@ -121,7 +131,7 @@ PYTHON_BUILD_DIR   := $(BUILD_DIR)/python
 PYTHON_PACKAGE_DIR := $(PYTHON_BUILD_DIR)/algex
 PYTHON_MODULE      := $(PYTHON_PACKAGE_DIR)/_algex$(PYTHON_EXT_SUFFIX)
 PYTHON_STUB        := $(PYTHON_PACKAGE_DIR)/_algex.pyi
-PYTHON_PACKAGE_FILES := $(patsubst $(PYTHON_EXPORT_DIR)/algex/%,$(PYTHON_PACKAGE_DIR)/%,$(wildcard $(PYTHON_EXPORT_DIR)/algex/*))
+PYTHON_PACKAGE_FILES := $(patsubst $(PYTHON_EXPORT_DIR)/algex/%,$(PYTHON_PACKAGE_DIR)/%,$(wildcard $(PYTHON_EXPORT_DIR)/algex/*.py $(PYTHON_EXPORT_DIR)/algex/py.typed))
 PYTHON_PIC_OBJS    := $(patsubst $(INC_DIR)/%.cpp,$(OBJ_DIR)/pic/%.o,$(LIB_SRCS))
 PYTHON_ABI_KEY     := $(if $(PYTHON_CONFIGURATION),$(shell printf '%s' '$(PYTHON_CONFIGURATION)' | cksum | cut -d' ' -f1),none)
 PYTHON_BINDING_OBJ := $(OBJ_DIR)/python-$(PYTHON_ABI_KEY)/AlgexPython.o
@@ -140,12 +150,16 @@ WEB_FILES     := $(patsubst $(WEB_EXPORT_DIR)/%,$(WEB_BIN_DIR)/%,$(wildcard $(WE
                  $(patsubst $(WEB_EXPORT_DIR)/playground/%,$(WEB_BIN_DIR)/%,$(wildcard $(WEB_EXPORT_DIR)/playground/*))
 WEB_PLAYGROUND   := $(WEB_BIN_DIR)/algex-playground.html
 WEB_PACKAGE_JSON := $(WEB_BIN_DIR)/package.json
+COMPILE_COMMANDS   := .build/compile_commands.json
+DOCS_SITE_DIR      := .build/site/docs
+EDITOR_CFLAGS      := $(filter-out -Werror,$(CFLAGS)) -DALGEX_VERSION=\\\"$(VERSION)\\\"
+
 WEB_CFLAGS    := -std=gnu++2c -O3 -fwasm-exceptions -Wall -Wextra -Wpedantic -Werror -I$(INC_DIR)
 WEB_LDFLAGS   := -O3 -fwasm-exceptions -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createAlgexCore -sENVIRONMENT=web,worker,node -sSINGLE_FILE=1 \
                  -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sFILESYSTEM=0 -sEXPORTED_RUNTIME_METHODS=HEAPU8 -sEXPORTED_FUNCTIONS=_malloc,_free
 
 .DEFAULT_GOAL := all
-all: $(STEMS:%=$(BIN_DIR)/%$(EXE_EXT)) $(LIB_ARCHIVE)
+all: $(STEMS:%=$(BIN_DIR)/%$(EXE_EXT)) $(LIB_ARCHIVE) $(if $(BUILDS_EXPORTS),$(COMPILE_COMMANDS))
 
 library: $(LIB_ARCHIVE)
 
@@ -282,9 +296,9 @@ $(PYTHON_PACKAGE_DIR)/%: $(PYTHON_EXPORT_DIR)/algex/%
 	@mkdir -p $(@D)
 	cp $< $@
 
-$(PYTHON_STUB): $(PYTHON_MODULE) $(PYTHON_PACKAGE_FILES)
+$(PYTHON_STUB): $(PYTHON_MODULE) $(PYTHON_PACKAGE_FILES) $(PYTHON_EXPORT_DIR)/AlgexPython.stub-patterns
 	@echo "🐍 Generating stubs -> $@"
-	@PYTHONPATH=$(PYTHON_BUILD_DIR) $(PYTHON) -m nanobind.stubgen -q -m algex._algex -o $@
+	@PYTHONPATH=$(PYTHON_BUILD_DIR) $(PYTHON) -m nanobind.stubgen -q -m algex._algex -p $(PYTHON_EXPORT_DIR)/AlgexPython.stub-patterns -o $@
 
 $(OBJ_DIR)/pic/%.o: $(INC_DIR)/%.cpp $(VERSION_FILE)
 	@mkdir -p $(@D)
@@ -335,6 +349,34 @@ $(WEB_BIN_DIR)/LICENSE: LICENSE
 $(WEB_PACKAGE_JSON): $(WEB_EXPORT_DIR)/package.json $(VERSION_FILE)
 	sed 's/"version": "[^"]*"/"version": "$(VERSION)"/' $< > $@
 
+compile-commands: $(COMPILE_COMMANDS)
+
+ifeq ($(NODE),)
+docs docs-test:
+	@echo "❌ the documentation site is built with Node.js: run inside \"nix develop\""; exit 1
+else
+docs:
+	@echo "📖 Documentation site -> $(DOCS_SITE_DIR)"
+	@$(NODE) docs/tools/BuildSite.mjs docs $(DOCS_SITE_DIR) $(VERSION)
+
+docs-test:
+	@echo "📖 Documentation tests"
+	@$(NODE) --test docs/tools/BuildSite.test.mjs
+endif
+
+$(COMPILE_COMMANDS): Makefile $(VERSION_FILE) $(LIB_SRCS) $(APP_SRCS) $(TEST_SRCS) $(BENCH_SRCS)
+	@mkdir -p $(@D)
+	@{ \
+	    separator='['; \
+	    entry() { printf '%s\n  {"directory": "%s", "file": "%s", "command": "%s -c %s"}' "$$separator" '$(CURDIR)' "$$2" "$$1" "$$2"; separator=','; }; \
+	    for source in $(LIB_SRCS) $(APP_SRCS); do entry '$(CC) $(EDITOR_CFLAGS)' "$$source"; done; \
+	    for source in $(TEST_SRCS) $(BENCH_SRCS); do entry '$(CC) $(EDITOR_CFLAGS) -I$(TEST_DIR)' "$$source"; done; \
+	    $(if $(NANOBIND_DIR),entry '$(CC) $(EDITOR_CFLAGS) $(PIC_FLAGS) $(PYTHON_ABI_FLAGS) -isystem $(NANOBIND_DIR)/include -isystem $(PYTHON_INCLUDE)' $(PYTHON_EXPORT_DIR)/AlgexPython.cpp;) \
+	    $(if $(EMXX_USABLE),entry '$(EMXX) $(filter-out -Werror,$(WEB_CFLAGS))' $(WEB_EXPORT_DIR)/AlgexWeb.cpp;) \
+	    printf '\n]\n'; \
+	} > $@
+	@echo "🧭 Compilation database for the editor -> $@"
+
 $(foreach stem,$(STEMS),$(eval $(call BUILD_TARGET,$(stem))))
 $(foreach stem,$(BENCH_STEMS),$(eval $(call BENCH_TARGET,$(stem))))
 
@@ -344,6 +386,6 @@ $(foreach stem,$(BENCH_STEMS),$(eval $(call BENCH_TARGET,$(stem))))
 clean:
 	rm -rf .build
 
-.PHONY: all library tests test bench clean python web python-test web-test
+.PHONY: all library tests test bench clean python web python-test web-test compile-commands docs docs-test
 
 endif

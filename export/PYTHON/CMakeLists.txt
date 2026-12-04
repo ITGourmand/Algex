@@ -29,5 +29,6 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT APPLE)
 endif()
 
 install(TARGETS _algex LIBRARY DESTINATION algex)
-install(FILES algex/__init__.py algex/_errors.py algex/py.typed "${ALGEX_ROOT}/LICENSE" DESTINATION algex)
-nanobind_add_stub(_algex_stub INSTALL_TIME MODULE algex._algex OUTPUT algex/_algex.pyi PYTHON_PATH "." MARKER_FILE algex/py.typed)
+install(FILES algex/__init__.py algex/_errors.py algex/py.typed DESTINATION algex)
+nanobind_add_stub(_algex_stub INSTALL_TIME MODULE algex._algex OUTPUT algex/_algex.pyi PYTHON_PATH "." MARKER_FILE algex/py.typed
+    PATTERN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/AlgexPython.stub-patterns")

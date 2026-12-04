@@ -3,6 +3,7 @@
 #include "Algex/Base.hpp"
 #include "Algex/ByteSet.hpp"
 #include "Algex/CompiledExpression.hpp"
+#include "Algex/Unicode.hpp"
 
 #include <optional>
 #include <string>
@@ -13,6 +14,7 @@ namespace Algex {
 enum class Opcode : unsigned char {
     MatchByte,
     MatchByteSet,
+    MatchCodePointSet,
     MatchLiteral,
     MatchLiteralIgnoringCase,
     AssertAnchor,
@@ -27,6 +29,7 @@ enum class Opcode : unsigned char {
     BackReference,
     MatchExpression,
     RepeatByteSet,
+    RepeatCodePointSet,
     RepeatLiteral,
     LoopStart,
     LoopCheck,
@@ -52,10 +55,17 @@ enum class SubMatchKind : unsigned char {
 struct Instruction {
     Opcode opcode = Opcode::Accept;
     std::uint8_t mode = 0;
+    std::int16_t followingByte = -1;
     std::uint32_t operand = 0;
     std::uint32_t countIndex = 0;
     std::uint32_t target = 0;
     std::uint32_t captureGroup = 0;
+};
+
+struct LookBehindSpecification {
+    std::size_t minimumLength = 0;
+    std::size_t maximumLength = 0;
+    std::optional<ByteSet> firstBytes;
 };
 
 struct CountSpecification {
@@ -103,6 +113,8 @@ struct Program {
     std::vector<Instruction> instructions;
     std::vector<NodeIndex> sourceNodes;
     std::vector<ByteSet> byteSets;
+    std::vector<CodePointMatcher> codePointMatchers;
+    std::vector<LookBehindSpecification> lookBehinds;
     std::vector<std::string> literals;
     std::vector<CountSpecification> counts;
     std::vector<CompiledExpression> boundExpressions;
@@ -119,7 +131,15 @@ struct Program {
     std::uint32_t captureSlotCount = 2;
     bool memoizationAllowed = false;
 
-    [[nodiscard]] CountWindow resolveCountWindow(std::uint32_t countIndex, VariableMask boundVariables, VariableValues values) const;
+    [[nodiscard]] CountWindow resolveCountWindow(std::uint32_t countIndex, VariableMask boundVariables, VariableValues values) const
+    {
+        const CountSpecification& count = counts[countIndex];
+        if (count.countVariable == noVariable && !count.minimumExpression && !count.maximumExpression) {
+            return CountWindow{count.constantMinimum, count.constantMaximum};
+        }
+        return resolveVariableCountWindow(count, boundVariables, values);
+    }
+    [[nodiscard]] CountWindow resolveVariableCountWindow(const CountSpecification& count, VariableMask boundVariables, VariableValues values) const;
 };
 
 std::string_view nameOf(Opcode opcode);

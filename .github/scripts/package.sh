@@ -3,11 +3,11 @@
 # (and LICENSE when the repository has one). "web" packages the WebAssembly module and the playground of
 # .build/web/bin instead. Prints the path of the archive.
 #
-#   package.sh <linux | windows | web> <tag>
+#   package.sh <linux | windows | macos | web> <tag>
 set -euo pipefail
 
-os=${1:?usage: package.sh <linux|windows|web> <tag>}
-tag=${2:?usage: package.sh <linux|windows|web> <tag>}
+os=${1:?usage: package.sh <linux|windows|macos|web> <tag>}
+tag=${2:?usage: package.sh <linux|windows|macos|web> <tag>}
 
 if [ "$os" = web ]; then
     name="algex-$tag-web"
@@ -23,8 +23,10 @@ if [ "$os" = web ]; then
 fi
 extension=""
 if [ "$os" = windows ]; then extension=.exe; fi
+architecture=$(uname -m)
+if [ "$architecture" = amd64 ]; then architecture=x86_64; fi
 
-name="algex-$tag-$os-x86_64"
+name="algex-$tag-$os-$architecture"
 root="dist/$name"
 rm -rf "$root"
 mkdir -p "$root/bin" "$root/lib" "$root/include/Algex"

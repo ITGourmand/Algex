@@ -32,7 +32,9 @@ Without FILE, reads the standard input.
 Matching
   -W, --where CONDITION       global condition, e.g. --where 'p == n + m'
   -x, --line-regexp           the whole line must match
-  -i, --ignore-case           ignore case (ASCII)
+  -i, --ignore-case           ignore case (every letter; only ASCII letters with -b)
+  -b, --bytes                 read the text as raw bytes: ., classes and counts work on bytes
+                              (the default reads UTF-8: they work on characters)
   -v, --invert-match          print the lines that do not match
       --budget N              maximum backtracking per line (default 10000000, 0 = unlimited)
 
@@ -138,6 +140,8 @@ constexpr std::array optionSpecifications{
     OptionSpecification{'W', "where", true},
     OptionSpecification{'x', "line-regexp", false},
     OptionSpecification{'i', "ignore-case", false},
+    OptionSpecification{'b', "bytes", false},
+    OptionSpecification{'u', "unicode", false},
     OptionSpecification{'v', "invert-match", false},
     OptionSpecification{'\0', "budget", true},
     OptionSpecification{'o', "only-matching", false},
@@ -167,6 +171,10 @@ std::expected<void, std::string> applyOption(CommandLine& commandLine, std::stri
         commandLine.wholeLine = true;
     } else if (option == "ignore-case") {
         commandLine.options.caseInsensitive = true;
+    } else if (option == "bytes") {
+        commandLine.options.unicode = false;
+    } else if (option == "unicode") {
+        commandLine.options.unicode = true;
     } else if (option == "invert-match") {
         commandLine.invertMatch = true;
     } else if (option == "only-matching") {

@@ -22,7 +22,7 @@ struct VariableValues {
 
 class CompiledExpression {
 public:
-    static std::expected<CompiledExpression, CompileError> compile(const ExpressionTree& tree, ExpressionNodeIndex root, const VariableTable& variables);
+    static std::expected<CompiledExpression, CompileError> compile(const ExpressionTree& tree, ExpressionNodeIndex root, const VariableTable& variables, bool textInCodePoints = false);
 
     [[nodiscard]] EvaluationResult evaluate(VariableValues values) const;
     [[nodiscard]] EvaluationStatus evaluateText(VariableValues values, std::string& text) const;
@@ -79,6 +79,11 @@ private:
         EndsWith,
         PushLastTextElement,
         TextListElementAt,
+        CodePointLength,
+        UnicodeUpper,
+        UnicodeLower,
+        CodePointReverse,
+        CodePointSubstring,
     };
 
     struct Step {

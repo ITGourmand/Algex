@@ -24,6 +24,7 @@ enum PatternFlag : unsigned {
     MultilineFlag = 2,
     DotAllFlag = 4,
     ExtendedFlag = 8,
+    UnicodeFlag = 16,
 };
 
 class JsonWriter {
@@ -306,6 +307,7 @@ ALGEX_WEB_EXPORT const char* algex_compile(const char* patternBytes, std::size_t
             .multiline = (flags & MultilineFlag) != 0,
             .dotMatchesNewline = (flags & DotAllFlag) != 0,
             .extendedSyntax = (flags & ExtendedFlag) != 0,
+            .unicode = (flags & UnicodeFlag) != 0,
         };
         auto compiled = Algex::Pattern::compile(patternText, conditionText, options);
         JsonWriter json;

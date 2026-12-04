@@ -43,6 +43,7 @@ bool isRepeatable(PatternNodeKind kind)
     switch (kind) {
     case PatternNodeKind::Literal:
     case PatternNodeKind::ByteClass:
+    case PatternNodeKind::CodePointClass:
     case PatternNodeKind::Group:
     case PatternNodeKind::BackReference:
     case PatternNodeKind::ExpressionReference:
@@ -185,7 +186,7 @@ std::uint32_t PatternSyntax::addExpression(ExpressionTree tree, ExpressionRole r
 
 PatternParser::PatternParser(std::string_view patternText, PatternOptions options)
     : pattern(patternText)
-    , flags{options.caseInsensitive, options.multiline, options.dotMatchesNewline, options.extendedSyntax}
+    , flags{options.caseInsensitive, options.multiline, options.dotMatchesNewline, options.extendedSyntax, options.unicode}
 {
 }
 
@@ -199,6 +200,7 @@ std::expected<PatternSyntax, CompileError> PatternParser::parse()
         }
         resolveBackReferences();
         resolveSubroutineCalls();
+        syntax.textInCodePoints = flags.unicode;
         return std::move(syntax);
     } catch (const ParseFailure& failure) {
         return std::unexpected(failure.error);
@@ -302,6 +304,9 @@ std::optional<NodeIndex> PatternParser::parseAtom()
         return parseBracketClass(start);
     case '.':
         ++position;
+        if (flags.unicode) {
+            return makeCodePointClass(flags.dotMatchesNewline ? CodePointSet::everyCodePoint() : CodePointSet::of('\n').complemented(), start);
+        }
         return makeByteClass(flags.dotMatchesNewline ? ByteSet::everyByte() : ByteSet::everyByteExceptNewline(), start);
     case '^':
         ++position;
@@ -319,6 +324,9 @@ std::optional<NodeIndex> PatternParser::parseAtom()
     case '{':
         fail(start, "unexpected `{`: put it after an element to repeat, or write \\{ for a literal brace");
     default:
+        if (flags.unicode && static_cast<unsigned char>(current) >= 0x80) {
+            return makeCodePointLiteral(decodePatternCodePoint(start), start);
+        }
         ++position;
         return makeLiteral(static_cast<unsigned char>(current), start);
     }
@@ -498,8 +506,11 @@ NodeIndex PatternParser::parseFlagConstruct(std::size_t start)
         case 'x':
             modified.extendedSyntax = enabling;
             break;
+        case 'u':
+            modified.unicode = enabling;
+            break;
         default:
-            fail(position, std::format("unknown construct `(?{}` (options: i, m, s, x)", option));
+            fail(position, std::format("unknown construct `(?{}` (options: i, m, s, x, u)", option));
         }
         sawOption = true;
         ++position;
@@ -533,6 +544,13 @@ NodeIndex PatternParser::parseEscapeAtom(std::size_t start)
         fail(start, "trailing `\\` with nothing to escape");
     }
     const char escaped = pattern[position++];
+    if (flags.unicode) {
+        if (const auto shorthand = parseUnicodeShorthand(escaped, start)) {
+            return makeUnicodeShorthandClass(*shorthand, start);
+        }
+    } else if (escaped == 'p' || escaped == 'P') {
+        fail(start, std::format("\\{} needs the Unicode mode (remove (?-u) or the bytes option)", escaped));
+    }
     if (const auto shorthand = shorthandClass(escaped)) {
         return makeByteClass(*shorthand, start);
     }
@@ -541,17 +559,24 @@ NodeIndex PatternParser::parseEscapeAtom(std::size_t start)
     }
     switch (escaped) {
     case 'b':
-        return makeAnchor(AnchorKind::WordBoundary, start);
+        return makeAnchor(flags.unicode ? AnchorKind::UnicodeWordBoundary : AnchorKind::WordBoundary, start);
     case 'B':
-        return makeAnchor(AnchorKind::NotWordBoundary, start);
+        return makeAnchor(flags.unicode ? AnchorKind::NotUnicodeWordBoundary : AnchorKind::NotWordBoundary, start);
     case 'A':
         return makeAnchor(AnchorKind::StartOfText, start);
     case 'z':
         return makeAnchor(AnchorKind::EndOfText, start);
     case 'Z':
         return makeAnchor(AnchorKind::EndOfTextOrFinalNewline, start);
-    case 'x':
-        return makeLiteral(parseHexadecimalByte(start), start);
+    case 'x': {
+        if (const auto codePoint = parseCodePointEscape(escaped, start)) {
+            return makeCodePointLiteral(*codePoint, start);
+        }
+        const unsigned char byte = parseHexadecimalByte(start);
+        return flags.unicode ? makeCodePointLiteral(byte, start) : makeLiteral(byte, start);
+    }
+    case 'u':
+        return makeCodePointLiteral(*parseCodePointEscape(escaped, start), start);
     case 'k': {
         if (consume("{")) {
             return parseExpressionReference(start);
@@ -582,12 +607,18 @@ NodeIndex PatternParser::parseEscapeAtom(std::size_t start)
     if (isAsciiAlphanumeric(escaped)) {
         fail(start, std::format("unknown escape `\\{}`", escaped));
     }
+    if (flags.unicode && static_cast<unsigned char>(escaped) >= 0x80) {
+        return makeCodePointLiteral(decodePatternCodePoint(position - 1), start);
+    }
     return makeLiteral(static_cast<unsigned char>(escaped), start);
 }
 
 NodeIndex PatternParser::parseBracketClass(std::size_t start)
 {
     const bool negated = consume("^");
+    if (flags.unicode) {
+        return parseUnicodeBracketClass(start, negated);
+    }
     ByteSet set;
     bool firstElement = true;
     for (;;) {
@@ -666,6 +697,12 @@ PatternParser::ClassElement PatternParser::parseClassElement()
     if (escaped == 'b') {
         return ClassElement{false, {}, 0x08};
     }
+    if (const auto codePoint = parseCodePointEscape(escaped, start)) {
+        if (*codePoint >= 0x80) {
+            fail(start, "a character beyond ASCII inside a class needs the Unicode mode (remove (?-u) or the bytes option)");
+        }
+        return ClassElement{false, {}, static_cast<unsigned char>(*codePoint)};
+    }
     if (escaped == 'x') {
         return ClassElement{false, {}, parseHexadecimalByte(start)};
     }
@@ -673,6 +710,183 @@ PatternParser::ClassElement PatternParser::parseClassElement()
         fail(start, std::format("unknown escape `\\{}` in a class", escaped));
     }
     return ClassElement{false, {}, static_cast<unsigned char>(escaped)};
+}
+
+NodeIndex PatternParser::parseUnicodeBracketClass(std::size_t start, bool negated)
+{
+    CodePointSet set;
+    bool firstElement = true;
+    for (;;) {
+        if (atEnd()) {
+            fail(start, "missing `]` to close the class");
+        }
+        if (isAt(']') && !firstElement) {
+            ++position;
+            break;
+        }
+        firstElement = false;
+        const std::size_t elementStart = position;
+        const CodePointClassElement lower = parseUnicodeClassElement();
+        if (lower.isSet) {
+            set.addAll(lower.set);
+            continue;
+        }
+        if (isAt('-') && peek(1) != ']' && position + 1 < pattern.size()) {
+            ++position;
+            const CodePointClassElement upper = parseUnicodeClassElement();
+            if (upper.isSet) {
+                fail(elementStart, "a range cannot end with a class such as \\d");
+            }
+            if (upper.codePoint < lower.codePoint) {
+                fail(elementStart, "reversed range (the left bound must be the smaller one)");
+            }
+            set.addRange(lower.codePoint, upper.codePoint);
+            continue;
+        }
+        set.add(lower.codePoint);
+    }
+    if (flags.caseInsensitive) {
+        set = set.withEveryCase();
+    }
+    return makeCodePointClass(negated ? set.complemented() : set, start);
+}
+
+PatternParser::CodePointClassElement PatternParser::parseUnicodeClassElement()
+{
+    const std::size_t start = position;
+    const char current = pattern[position];
+    if (current == '[' && peek(1) == ':') {
+        const std::size_t closing = pattern.find(":]", position + 2);
+        if (closing != std::string_view::npos) {
+            const std::string_view name = pattern.substr(position + 2, closing - position - 2);
+            const auto found = std::ranges::find(posixClasses, name, &PosixClass::name);
+            if (found == posixClasses.end()) {
+                fail(start, std::format("unknown POSIX class `[:{}:]`", name));
+            }
+            position = closing + 2;
+            return CodePointClassElement{true, CodePointSet::fromAsciiBytes(found->build()), 0};
+        }
+    }
+    if (current != '\\') {
+        if (static_cast<unsigned char>(current) >= 0x80) {
+            return CodePointClassElement{false, {}, decodePatternCodePoint(start)};
+        }
+        ++position;
+        return CodePointClassElement{false, {}, static_cast<unsigned char>(current)};
+    }
+    ++position;
+    if (atEnd()) {
+        fail(start, "missing `]` to close the class");
+    }
+    const char escaped = pattern[position++];
+    if (const auto shorthand = parseUnicodeShorthand(escaped, start)) {
+        return CodePointClassElement{true, shorthand->negated ? shorthand->positiveSet.complemented() : shorthand->positiveSet, 0};
+    }
+    if (const auto shorthand = shorthandClass(escaped)) {
+        return CodePointClassElement{true, CodePointSet::fromAsciiBytes(*shorthand), 0};
+    }
+    if (const auto control = controlEscape(escaped)) {
+        return CodePointClassElement{false, {}, *control};
+    }
+    if (escaped == 'b') {
+        return CodePointClassElement{false, {}, 0x08};
+    }
+    if (const auto codePoint = parseCodePointEscape(escaped, start)) {
+        return CodePointClassElement{false, {}, *codePoint};
+    }
+    if (escaped == 'x') {
+        return CodePointClassElement{false, {}, parseHexadecimalByte(start)};
+    }
+    if (static_cast<unsigned char>(escaped) >= 0x80) {
+        return CodePointClassElement{false, {}, decodePatternCodePoint(position - 1)};
+    }
+    if (isAsciiAlphanumeric(escaped)) {
+        fail(start, std::format("unknown escape `\\{}` in a class", escaped));
+    }
+    return CodePointClassElement{false, {}, static_cast<unsigned char>(escaped)};
+}
+
+std::optional<PatternParser::UnicodeShorthand> PatternParser::parseUnicodeShorthand(char escaped, std::size_t escapeStart)
+{
+    switch (escaped) {
+    case 'w':
+    case 'W':
+        return UnicodeShorthand{unicodeWordCodePoints(), escaped == 'W'};
+    case 's':
+    case 'S':
+        return UnicodeShorthand{unicodeWhitespaceCodePoints(), escaped == 'S'};
+    case 'D':
+        return UnicodeShorthand{CodePointSet::fromAsciiBytes(ByteSet::digits()), true};
+    case 'p':
+    case 'P': {
+        bool negated = escaped == 'P';
+        CodePointSet set = parseUnicodePropertyName(escapeStart, negated);
+        return UnicodeShorthand{std::move(set), negated};
+    }
+    default:
+        return std::nullopt;
+    }
+}
+
+CodePointSet PatternParser::parseUnicodePropertyName(std::size_t escapeStart, bool& negated)
+{
+    std::string_view name;
+    if (consume("{")) {
+        if (consume("^")) {
+            negated = !negated;
+        }
+        const std::size_t closing = pattern.find('}', position);
+        if (closing == std::string_view::npos) {
+            fail(escapeStart, "missing `}` after the property name of \\p{…}");
+        }
+        name = pattern.substr(position, closing - position);
+        position = closing + 1;
+    } else if (!atEnd() && isAsciiLetter(pattern[position])) {
+        name = pattern.substr(position++, 1);
+    } else {
+        fail(escapeStart, "\\p needs a property: \\p{L}, \\p{Lu}, \\p{Nd}, \\pL…");
+    }
+    auto set = unicodePropertyNamed(name);
+    if (!set) {
+        fail(escapeStart, std::format("unknown Unicode property `{}` (general categories such as L, Lu, Letter, Nd, P, Zs; or Any, ASCII, Assigned, White_Space)", name));
+    }
+    return std::move(*set);
+}
+
+std::optional<char32_t> PatternParser::parseCodePointEscape(char escaped, std::size_t escapeStart)
+{
+    if (escaped != 'u' && (escaped != 'x' || !isAt('{'))) {
+        return std::nullopt;
+    }
+    const bool braced = consume("{");
+    const std::size_t digitsStart = position;
+    char32_t codePoint = 0;
+    while (!atEnd() && hexadecimalValue(pattern[position]) >= 0 && (braced || position - digitsStart < 4)) {
+        codePoint = codePoint * 16 + static_cast<char32_t>(hexadecimalValue(pattern[position]));
+        ++position;
+        if (position - digitsStart > 6) {
+            fail(escapeStart, "a code point has at most 6 hexadecimal digits (at most 10FFFF)");
+        }
+    }
+    const std::size_t digitCount = position - digitsStart;
+    if (braced ? (digitCount == 0 || !consume("}")) : digitCount != 4) {
+        fail(escapeStart, braced ? std::format("\\{}{{…}} needs 1 to 6 hexadecimal digits then `}}` (e.g. \\{}{{E9}})", escaped, escaped)
+                                 : std::string("\\u must be followed by four hexadecimal digits (e.g. \\u00E9) or by {…}"));
+    }
+    if (!isScalarValue(codePoint)) {
+        fail(escapeStart, "not a Unicode scalar value (surrogates and values above 10FFFF are excluded)");
+    }
+    return codePoint;
+}
+
+char32_t PatternParser::decodePatternCodePoint(std::size_t start)
+{
+    position = start;
+    const auto codePoint = decodeUtf8CodePoint(pattern, position);
+    if (!codePoint) {
+        fail(start, "invalid UTF-8 in the pattern (the Unicode mode reads it as UTF-8)");
+    }
+    return *codePoint;
 }
 
 unsigned char PatternParser::parseHexadecimalByte(std::size_t escapeStart)
@@ -934,6 +1148,9 @@ NodeIndex PatternParser::addNode(PatternNode node)
 
 NodeIndex PatternParser::makeLiteral(unsigned char byte, std::size_t start)
 {
+    if (flags.unicode && flags.caseInsensitive && isAsciiLetter(static_cast<char>(byte)) && nextInCaseOrbit(nextInCaseOrbit(byte)) != byte) {
+        return makeCodePointClass(CodePointSet::of(byte).withEveryCase(), start);
+    }
     PatternNode literal;
     literal.kind = PatternNodeKind::Literal;
     literal.literalBytes = std::string(1, static_cast<char>(byte));
@@ -951,6 +1168,43 @@ NodeIndex PatternParser::makeByteClass(ByteSet set, std::size_t start)
     byteClass.sourceStart = start;
     byteClass.sourceEnd = position;
     return addNode(std::move(byteClass));
+}
+
+NodeIndex PatternParser::makeCodePointLiteral(char32_t codePoint, std::size_t start)
+{
+    if (codePoint < 0x80) {
+        return makeLiteral(static_cast<unsigned char>(codePoint), start);
+    }
+    if (flags.unicode && flags.caseInsensitive && nextInCaseOrbit(codePoint) != codePoint) {
+        return makeCodePointClass(CodePointSet::of(codePoint).withEveryCase(), start);
+    }
+    PatternNode literal;
+    literal.kind = PatternNodeKind::Literal;
+    literal.literalBytes = encodeUtf8(codePoint);
+    literal.sourceStart = start;
+    literal.sourceEnd = position;
+    return addNode(std::move(literal));
+}
+
+NodeIndex PatternParser::makeCodePointClass(const CodePointSet& set, std::size_t start)
+{
+    PatternNode codePointClass;
+    if (set.isAscii()) {
+        codePointClass.kind = PatternNodeKind::ByteClass;
+        codePointClass.byteSet = set.asciiBytes();
+    } else {
+        codePointClass.kind = PatternNodeKind::CodePointClass;
+        codePointClass.codePoints = set;
+    }
+    codePointClass.sourceStart = start;
+    codePointClass.sourceEnd = position;
+    return addNode(std::move(codePointClass));
+}
+
+NodeIndex PatternParser::makeUnicodeShorthandClass(const UnicodeShorthand& shorthand, std::size_t start)
+{
+    const CodePointSet folded = flags.caseInsensitive ? shorthand.positiveSet.withEveryCase() : shorthand.positiveSet;
+    return makeCodePointClass(shorthand.negated ? folded.complemented() : folded, start);
 }
 
 NodeIndex PatternParser::makeAnchor(AnchorKind anchor, std::size_t start)

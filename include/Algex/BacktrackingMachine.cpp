@@ -25,6 +25,9 @@ constexpr std::size_t maximumRecordedFailures = 6;
 constexpr bool alwaysUseDfa = ALGEX_ALWAYS_USE_DFA != 0;
 constexpr std::uint64_t dfaSwitchWorkBase = 1024;
 constexpr std::uint64_t dfaSwitchWorkPerByte = 2;
+constexpr std::size_t narrowFirstByteSetSize = 3;
+constexpr std::size_t automataFirstMinimumLength = 256;
+constexpr std::uint64_t attemptWork = 4;
 constexpr std::size_t maximumCallDepth = 100'000;
 constexpr std::size_t snapshotListTail = 8;
 constexpr std::size_t memoBitBudget = std::size_t{1} << 28;
@@ -47,19 +50,22 @@ MatchBudgetExceeded::MatchBudgetExceeded()
 {
 }
 
-void BacktrackingMachine::load(std::shared_ptr<const CompiledPattern> compiledPattern, MatchLimits matchLimits)
+void BacktrackingMachine::load(const std::shared_ptr<const CompiledPattern>& compiledPattern, MatchLimits matchLimits)
 {
     limits = matchLimits;
     if (pattern.get() == compiledPattern.get()) {
         return;
     }
-    pattern = std::move(compiledPattern);
+    pattern = compiledPattern;
     program = &pattern->program;
     anchoredForwardDfa.reset();
     unanchoredForwardDfa.reset();
     unanchoredReverseDfa.reset();
+    innerPrefixReverseDfa.reset();
     matchStartsValid = false;
     preferDfa = false;
+    enumeratedText = nullptr;
+    resetScanCursors();
     captures.assign(program->captureSlotCount, unsetPosition);
     openCaptureStarts.assign(program->captureSlotCount / 2, unsetPosition);
     loopCounters.assign(program->loopCount, 0);
@@ -67,7 +73,25 @@ void BacktrackingMachine::load(std::shared_ptr<const CompiledPattern> compiledPa
     progressMarks.assign(program->progressRegisterCount, 0);
     bindings.prepare(pattern->constraints, pattern->variables);
     onlyFirstByte = pattern->analysis.firstBytes ? pattern->analysis.firstBytes->onlyByte() : std::nullopt;
+    broadCandidates = !pattern->analysis.anchoredAtTextStart && pattern->analysis.requiredPrefix.isEmpty() && !onlyFirstByte
+        && (!pattern->analysis.firstBytes || pattern->analysis.firstBytes->size() > narrowFirstByteSetSize);
+    fewFirstBytes.clear();
+    if (pattern->analysis.firstBytes && !onlyFirstByte && pattern->analysis.firstBytes->size() <= narrowFirstByteSetSize) {
+        for (unsigned byte = 0; byte < 256; ++byte) {
+            if (pattern->analysis.firstBytes->contains(static_cast<unsigned char>(byte))) {
+                fewFirstBytes.push_back(static_cast<unsigned char>(byte));
+            }
+        }
+    }
+    innerPrefixReverseDfa.reset();
     knownRuns.assign(program->byteSets.size(), KnownRun{});
+    byteSetMembership.assign(program->byteSets.size(), {});
+    for (std::size_t set = 0; set < program->byteSets.size(); ++set) {
+        for (unsigned byte = 0; byte < 256; ++byte) {
+            byteSetMembership[set][byte] = program->byteSets[set].contains(static_cast<unsigned char>(byte));
+        }
+    }
+    knownCodePointRuns.assign(program->codePointMatchers.size(), KnownCodePointRun{});
     skipListIndexOf.assign(program->instructions.size(), noSkipList);
     skipListCount = 0;
     for (std::size_t pc = 0; pc < program->instructions.size(); ++pc) {
@@ -82,10 +106,12 @@ void BacktrackingMachine::load(std::shared_ptr<const CompiledPattern> compiledPa
 bool BacktrackingMachine::matchWhole(std::string_view text, bool needsCaptures)
 {
     beginCall(text);
+    resetScanCursors();
+    enumeratedText = nullptr;
     requireWholeText = true;
     const PatternAnalysis& analysis = pattern->analysis;
     const bool lengthIsImpossible = text.size() < analysis.minimumLength || (analysis.maximumLength && text.size() > *analysis.maximumLength);
-    if (lengthIsImpossible && !recordingFailures) {
+    if ((lengthIsImpossible || lacksRequiredLiteral(text, 0)) && !recordingFailures) {
         return false;
     }
     if (dfaPreferred()) {
@@ -104,43 +130,86 @@ bool BacktrackingMachine::matchWhole(std::string_view text, bool needsCaptures)
     return matched;
 }
 
-bool BacktrackingMachine::searchFrom(std::string_view text, std::size_t from, bool needsCaptures, bool continuesPreviousSearch)
+bool BacktrackingMachine::searchFrom(std::string_view text, std::size_t from, bool needsCaptures, SearchContinuation continuation)
 {
     beginCall(text);
     requireWholeText = false;
-    if (from > text.size()) {
+    const bool continuesEnumeration = continuation == SearchContinuation::ContinuesEnumeration && enumeratedText == text.data() && enumeratedSize == text.size();
+    if (!continuesEnumeration) {
+        resetScanCursors();
+        matchStartsValid = false;
+        enumerationWork = 0;
+        enumerationBytes = 0;
+        enumeratedText = continuation == SearchContinuation::Fresh ? nullptr : text.data();
+        enumeratedSize = text.size();
+    }
+    if (from > text.size() || (lacksRequiredLiteral(text, from) && !recordingFailures)) {
         return false;
     }
-    if (dfaPreferred()) {
-        if (const std::optional<bool> found = searchWithDfa(text, from, needsCaptures, continuesPreviousSearch)) {
-            return *found;
+    searchOrigin = from;
+    std::size_t resumeFrom = from;
+    const bool automataUsable = !recordingFailures && !attemptsOnly && !pattern->analysis.anchoredAtTextStart && pattern->forwardNfa() != nullptr;
+    if (automataUsable) {
+        if (continuesEnumeration && matchStartsValid && from >= matchStartsFrom) {
+            return attemptMarkedStarts(from);
+        }
+        const bool longText = text.size() - from >= automataFirstMinimumLength;
+        if (longText && pattern->analysis.innerLiteral && !preferDfa) {
+            if (const std::optional<bool> found = searchAroundInnerLiteral(text, from, resumeFrom)) {
+                return *found;
+            }
+        }
+        const bool enumerating = continuation != SearchContinuation::Fresh;
+        if (dfaPreferred()) {
+            if (const std::optional<bool> found = enumerating ? searchWithMarkedStarts(text, resumeFrom, needsCaptures) : searchWithForwardPrefilter(text, resumeFrom, needsCaptures, resumeFrom)) {
+                return *found;
+            }
+        } else if (broadCandidates && longText && !enumerating) {
+            if (const std::optional<bool> found = searchWithForwardPrefilter(text, resumeFrom, needsCaptures, resumeFrom)) {
+                return *found;
+            }
         }
     }
+    bool concluded = false;
+    const bool found = searchByAttempts(text, resumeFrom, unsetPosition, needsCaptures, automataUsable, concluded);
+    enumerationWork += stepsThisCall + backtracksThisCall;
+    enumerationBytes += (found ? matchEnd() : text.size()) - from;
+    return found;
+}
+
+bool BacktrackingMachine::searchByAttempts(std::string_view text, std::size_t from, std::size_t lastStart, bool needsCaptures, bool mayEscalate, bool& concluded)
+{
     std::size_t start = from;
-    while (start <= text.size()) {
+    while (start <= std::min(text.size(), lastStart)) {
         const auto candidate = nextCandidateStart(start);
-        if (!candidate) {
+        if (!candidate || *candidate > lastStart) {
             return false;
         }
         if (attempt(*candidate)) {
             return true;
         }
         start = *candidate + 1;
-        if (!dfaPreferred() && vmWorkIsExcessive(start - from) && pattern->forwardNfa() != nullptr) {
+        if (mayEscalate && !preferDfa && vmWorkIsExcessive(start - searchOrigin)) {
             preferDfa = true;
-            if (const std::optional<bool> found = searchWithDfa(text, start, needsCaptures, false)) {
+            if (const std::optional<bool> found = searchWithMarkedStarts(text, start, needsCaptures)) {
+                concluded = true;
                 return *found;
             }
+            mayEscalate = false;
         }
     }
     return false;
 }
 
-std::optional<bool> BacktrackingMachine::searchWithDfa(std::string_view text, std::size_t from, bool needsCaptures, bool continuesPreviousSearch)
+std::optional<bool> BacktrackingMachine::searchWithForwardPrefilter(std::string_view text, std::size_t from, bool needsCaptures, std::size_t& resumeFrom)
 {
-    const bool startsKnown = continuesPreviousSearch && matchStartsValid && from >= matchStartsFrom;
-    if (!startsKnown) {
-        const DfaVerdict verdict = searchDfa().containsMatch(text, from);
+    const std::optional<std::size_t> maximumLength = pattern->analysis.maximumLength;
+    const bool windowsAreExact = maximumLength && pattern->reverseNfa() != nullptr;
+    std::size_t start = from;
+    while (start <= text.size()) {
+        resumeFrom = start;
+        std::size_t end = 0;
+        const DfaVerdict verdict = searchDfa().findEarliestMatchEnd(text, start, end);
         if (verdict == DfaVerdict::GaveUp) {
             return std::nullopt;
         }
@@ -150,18 +219,94 @@ std::optional<bool> BacktrackingMachine::searchWithDfa(std::string_view text, st
         if (!needsCaptures && pattern->forwardNfa()->exactForSearch) {
             return true;
         }
+        if (windowsAreExact) {
+            const std::size_t windowEnd = text.size() - end > *maximumLength ? end + *maximumLength : text.size();
+            if (!matchStartsDfa().markMatchStarts(text, start, windowEnd, windowStarts)) {
+                return std::nullopt;
+            }
+            for (auto candidate = nextMarkedStart(windowStarts, start, start, end); candidate; candidate = nextMarkedStart(windowStarts, start, *candidate + 1, end)) {
+                if (attempt(*candidate)) {
+                    return true;
+                }
+            }
+        } else {
+            bool concluded = false;
+            if (searchByAttempts(text, start, end, needsCaptures, true, concluded)) {
+                return true;
+            }
+            if (concluded) {
+                return false;
+            }
+        }
+        start = end + 1;
     }
-    if (pattern->reverseNfa() == nullptr || pattern->analysis.anchoredAtTextStart) {
+    return false;
+}
+
+std::optional<bool> BacktrackingMachine::searchAroundInnerLiteral(std::string_view text, std::size_t from, std::size_t& resumeFrom)
+{
+    const InnerLiteral& inner = *pattern->analysis.innerLiteral;
+    const Nfa* prefixNfa = pattern->innerPrefixNfa();
+    if (prefixNfa == nullptr) {
         return std::nullopt;
     }
-    if (!startsKnown) {
-        matchStartsValid = matchStartsDfa().markMatchStarts(text, from, matchStarts);
-        matchStartsFrom = from;
+    if (!innerPrefixReverseDfa) {
+        innerPrefixReverseDfa.emplace(*prefixNfa, LazyDfa::Mode::Anchored);
     }
+    std::size_t start = from;
+    while (start <= text.size()) {
+        resumeFrom = start;
+        if (text.size() - start < inner.prefixMinimumLength) {
+            return false;
+        }
+        const std::size_t literalAt = inner.literal.find(text, start + inner.prefixMinimumLength, innerLiteralCursor);
+        if (literalAt == std::string_view::npos) {
+            return false;
+        }
+        if (!innerPrefixReverseDfa->markMatchStarts(text, start, literalAt, windowStarts)) {
+            return std::nullopt;
+        }
+        for (auto candidate = nextMarkedStart(windowStarts, start, start, literalAt); candidate; candidate = nextMarkedStart(windowStarts, start, *candidate + 1, literalAt)) {
+            if (attempt(*candidate)) {
+                return true;
+            }
+        }
+        if (vmWorkIsExcessive(literalAt - searchOrigin)) {
+            resumeFrom = literalAt + 1;
+            preferDfa = true;
+            return std::nullopt;
+        }
+        start = literalAt + 1;
+    }
+    return false;
+}
+
+std::optional<bool> BacktrackingMachine::searchWithMarkedStarts(std::string_view text, std::size_t from, bool needsCaptures)
+{
+    if (from > text.size()) {
+        return false;
+    }
+    if (!needsCaptures && pattern->forwardNfa()->exactForSearch) {
+        std::size_t end = 0;
+        const DfaVerdict verdict = searchDfa().findEarliestMatchEnd(text, from, end);
+        if (verdict != DfaVerdict::GaveUp) {
+            return verdict == DfaVerdict::Accepted;
+        }
+    }
+    if (pattern->reverseNfa() == nullptr) {
+        return std::nullopt;
+    }
+    matchStartsValid = matchStartsDfa().markMatchStarts(text, from, text.size(), matchStarts);
+    matchStartsFrom = from;
     if (!matchStartsValid) {
         return std::nullopt;
     }
-    for (auto start = nextMarkedStart(from); start; start = nextMarkedStart(*start + 1)) {
+    return attemptMarkedStarts(from);
+}
+
+bool BacktrackingMachine::attemptMarkedStarts(std::size_t from)
+{
+    for (auto start = nextMarkedStart(matchStarts, matchStartsFrom, from, subject.size()); start; start = nextMarkedStart(matchStarts, matchStartsFrom, *start + 1, subject.size())) {
         if (attempt(*start)) {
             return true;
         }
@@ -171,7 +316,8 @@ std::optional<bool> BacktrackingMachine::searchWithDfa(std::string_view text, st
 
 bool BacktrackingMachine::vmWorkIsExcessive(std::size_t bytesCovered) const
 {
-    return stepsThisCall + backtracksThisCall > dfaSwitchWorkBase + dfaSwitchWorkPerByte * static_cast<std::uint64_t>(bytesCovered);
+    const std::uint64_t work = enumerationWork + stepsThisCall + backtracksThisCall;
+    return work > dfaSwitchWorkBase + dfaSwitchWorkPerByte * (enumerationBytes + static_cast<std::uint64_t>(bytesCovered));
 }
 
 void BacktrackingMachine::beginCall(std::string_view text)
@@ -182,12 +328,18 @@ void BacktrackingMachine::beginCall(std::string_view text)
     memoActive = false;
     skipListsActive = false;
     std::ranges::fill(knownRuns, KnownRun{});
+    std::ranges::fill(knownCodePointRuns, KnownCodePointRun{});
+
     memoActivationThreshold = memoActivationBase + memoActivationPerByte * (static_cast<std::uint64_t>(text.size()) + 1);
-    report = FailureReport{};
+    if (recordingFailures) {
+        report.furthestPosition = 0;
+        report.records.clear();
+    }
 }
 
 bool BacktrackingMachine::attempt(std::size_t start)
 {
+    stepsThisCall += attemptWork;
     return recordingFailures ? run<true>(start) : run<false>(start);
 }
 
@@ -223,7 +375,7 @@ bool BacktrackingMachine::run(std::size_t start)
 }
 
 template <bool RecordFailures>
-BacktrackingMachine::StepOutcome BacktrackingMachine::step(ProgramCounter& pc, std::size_t& position)
+inline BacktrackingMachine::StepOutcome BacktrackingMachine::step(ProgramCounter& pc, std::size_t& position)
 {
     const Instruction& instruction = program->instructions[pc];
     const std::size_t size = subject.size();
@@ -247,6 +399,18 @@ BacktrackingMachine::StepOutcome BacktrackingMachine::step(ProgramCounter& pc, s
             ++position;
             ++pc;
             return StepOutcome::Continue;
+        }
+        if constexpr (RecordFailures) {
+            recordFailure(FailureRecord{.kind = FailureKind::UnexpectedInput, .position = position, .pc = pc});
+        }
+        return StepOutcome::Fail;
+    case Opcode::MatchCodePointSet:
+        if (position < size) {
+            if (const std::size_t length = program->codePointMatchers[instruction.operand].matchLength(bytes + position, size - position)) {
+                position += length;
+                ++pc;
+                return StepOutcome::Continue;
+            }
         }
         if constexpr (RecordFailures) {
             recordFailure(FailureRecord{.kind = FailureKind::UnexpectedInput, .position = position, .pc = pc});
@@ -350,6 +514,7 @@ BacktrackingMachine::StepOutcome BacktrackingMachine::step(ProgramCounter& pc, s
         }
         return StepOutcome::Fail;
     case Opcode::RepeatByteSet:
+    case Opcode::RepeatCodePointSet:
     case Opcode::RepeatLiteral: {
         const CountWindow window = program->resolveCountWindow(instruction.countIndex, bindings.boundVariables(), bindings.values());
         if (!countWindowIsKnown<RecordFailures>(window, position, pc)) {
@@ -361,7 +526,9 @@ BacktrackingMachine::StepOutcome BacktrackingMachine::step(ProgramCounter& pc, s
             }
             return StepOutcome::Fail;
         }
-        const auto available = static_cast<Integer>(measureRun(instruction, position, window.maximum));
+        const bool countsCodePoints = instruction.opcode == Opcode::RepeatCodePointSet;
+        const CodePointRun codePointRun = countsCodePoints ? measureCodePointRun(instruction.operand, position, window.maximum) : CodePointRun{};
+        const auto available = countsCodePoints ? codePointRun.count : static_cast<Integer>(measureRun(instruction, position, window.maximum));
         if (available < window.minimum) {
             if constexpr (RecordFailures) {
                 recordFailure(FailureRecord{.kind = FailureKind::MissingRepetitions,
@@ -372,23 +539,37 @@ BacktrackingMachine::StepOutcome BacktrackingMachine::step(ProgramCounter& pc, s
             }
             return StepOutcome::Fail;
         }
-        ChoicePoint retry{.kind = ChoiceKind::RetryRepetition, .pc = pc, .position = position};
+        ChoicePoint retry{.kind = ChoiceKind::RetryRepetition, .pc = pc, .position = position, .cursor = codePointRun.end};
+        const bool jumpsToFollowingByte = instruction.followingByte >= 0 && instruction.opcode != Opcode::RepeatLiteral;
         switch (static_cast<RepetitionMode>(instruction.mode)) {
         case RepetitionMode::Greedy:
             retry.nextCount = available;
             retry.lastCount = window.minimum;
             retry.countStep = -1;
+            if (jumpsToFollowingByte) {
+                retry.limitCursor = countsCodePoints ? advanceCodePoints(position, window.minimum) : position + static_cast<std::size_t>(window.minimum);
+            }
             break;
         case RepetitionMode::Lazy:
             retry.nextCount = window.minimum;
             retry.lastCount = available;
             retry.countStep = +1;
+            if (countsCodePoints) {
+                retry.limitCursor = codePointRun.end;
+                retry.cursor = advanceCodePoints(position, window.minimum);
+            } else {
+                retry.limitCursor = position + static_cast<std::size_t>(available);
+            }
             break;
         case RepetitionMode::Possessive:
             retry.nextCount = available;
             retry.lastCount = available;
             retry.countStep = -1;
             break;
+        }
+        const bool skipListApplies = skipListsActive && skipListIndexOf[pc] != noSkipList;
+        if (retry.nextCount == retry.lastCount && !skipListApplies) {
+            return takeOnlyRepetitionCount<RecordFailures>(instruction, retry, pc, position) ? StepOutcome::Continue : StepOutcome::Fail;
         }
         pushChoice(retry);
         return advanceRepetition<RecordFailures>(pc, position) ? StepOutcome::Continue : StepOutcome::Fail;
@@ -495,11 +676,8 @@ BacktrackingMachine::StepOutcome BacktrackingMachine::step(ProgramCounter& pc, s
         const auto kind = static_cast<SubMatchKind>(instruction.mode);
         pushChoice(ChoicePoint{.kind = ChoiceKind::Barrier, .subMatchKind = instruction.mode, .pc = instruction.target, .subMatchBeginPc = pc, .position = position});
         barrierChoiceIndices.push_back(choices.size() - 1);
-        if (isLookBehind(kind)) {
-            if (position < instruction.countIndex) {
-                return StepOutcome::Fail;
-            }
-            position -= instruction.countIndex;
+        if (isLookBehind(kind) && !startLookBehindAt(pc, instruction, position)) {
+            return StepOutcome::Fail;
         }
         ++pc;
         return StepOutcome::Continue;
@@ -600,6 +778,70 @@ bool BacktrackingMachine::backtrack(ProgramCounter& pc, std::size_t& position)
 }
 
 template <bool RecordFailures>
+bool BacktrackingMachine::takeOnlyRepetitionCount(const Instruction& instruction, const ChoicePoint& only, ProgramCounter& pc, std::size_t& position)
+{
+    const Integer count = only.nextCount;
+    const std::size_t unitLength = instruction.opcode == Opcode::RepeatLiteral ? program->literals[instruction.operand].size() : 1;
+    const std::size_t end = instruction.opcode == Opcode::RepeatCodePointSet ? only.cursor : position + static_cast<std::size_t>(count) * unitLength;
+    if (memoActive && program->memoSlots[pc] != noMemoSlot && alreadyVisitedAt(pc, program->memoSlots[pc] + 1, end)) {
+        return false;
+    }
+    const VariableIndex variable = program->counts[instruction.countIndex].countVariable;
+    if (variable != noVariable && !bindings.isBound(variable) && !bindings.bind(variable, count)) {
+        if constexpr (RecordFailures) {
+            recordFailure(FailureRecord{.kind = FailureKind::ConstraintRejected, .position = end, .pc = pc, .constraintFailure = bindings.lastFailure()});
+        }
+        return false;
+    }
+    appendRepetitionCount(instruction, count);
+    if (instruction.captureGroup != 0 && count > 0) {
+        setCapture(2 * instruction.captureGroup, end - unitLength);
+        setCapture(2 * instruction.captureGroup + 1, end);
+    }
+    ++pc;
+    position = end;
+    return true;
+}
+
+bool BacktrackingMachine::jumpToFollowingByte(ChoicePoint& choice, const Instruction& instruction) const
+{
+    const auto* bytes = reinterpret_cast<const unsigned char*>(subject.data());
+    const std::size_t size = subject.size();
+    const auto wanted = static_cast<unsigned char>(instruction.followingByte);
+    const bool countsCodePoints = instruction.opcode == Opcode::RepeatCodePointSet;
+    const std::size_t end = countsCodePoints ? choice.cursor : choice.position + static_cast<std::size_t>(choice.nextCount);
+    if (end < size && bytes[end] == wanted) {
+        return true;
+    }
+    std::size_t found = unsetPosition;
+    if (choice.countStep < 0) {
+        for (std::size_t candidate = end; candidate-- > choice.limitCursor;) {
+            if (bytes[candidate] == wanted) {
+                found = candidate;
+                break;
+            }
+        }
+    } else if (end + 1 < size && end < choice.limitCursor) {
+        const std::size_t last = std::min(choice.limitCursor, size - 1);
+        if (const void* hit = std::memchr(bytes + end + 1, wanted, last - end)) {
+            found = static_cast<std::size_t>(static_cast<const unsigned char*>(hit) - bytes);
+        }
+    }
+    if (found == unsetPosition) {
+        return false;
+    }
+    if (countsCodePoints) {
+        const auto isCharacterStart = [](unsigned char byte) { return !isUtf8ContinuationByte(byte); };
+        const auto skipped = static_cast<Integer>(found < end ? std::count_if(bytes + found, bytes + end, isCharacterStart) : std::count_if(bytes + end, bytes + found, isCharacterStart));
+        choice.nextCount += found < end ? -skipped : skipped;
+        choice.cursor = found;
+    } else {
+        choice.nextCount = static_cast<Integer>(found - choice.position);
+    }
+    return true;
+}
+
+template <bool RecordFailures>
 bool BacktrackingMachine::advanceRepetition(ProgramCounter& pc, std::size_t& position)
 {
     ChoicePoint& choice = choices.back();
@@ -607,10 +849,23 @@ bool BacktrackingMachine::advanceRepetition(ProgramCounter& pc, std::size_t& pos
     const VariableIndex variable = program->counts[instruction.countIndex].countVariable;
     const bool bindsVariable = variable != noVariable && !bindings.isBound(variable);
     const std::size_t unitLength = instruction.opcode == Opcode::RepeatLiteral ? program->literals[instruction.operand].size() : 1;
+    const bool countsCodePoints = instruction.opcode == Opcode::RepeatCodePointSet;
+    const auto stepCandidate = [&] {
+        choice.nextCount += choice.countStep;
+        if (countsCodePoints) {
+            choice.cursor = choice.countStep < 0 ? previousCodePointStart(choice.cursor) : advanceCodePoints(choice.cursor, 1);
+        }
+    };
     const std::uint32_t continuationSlot = program->memoSlots[choice.pc] == noMemoSlot ? noMemoSlot : program->memoSlots[choice.pc] + 1;
     const std::size_t skipListIndex = skipListsActive ? skipListIndexOf[choice.pc] : noSkipList;
     const std::size_t skipListBase = skipListIndex == noSkipList ? noSkipList : skipListIndex * keysPerSkipList;
+    const bool jumpsToFollowingByte = !RecordFailures && skipListBase == noSkipList && instruction.followingByte >= 0 && instruction.opcode != Opcode::RepeatLiteral
+        && static_cast<RepetitionMode>(instruction.mode) != RepetitionMode::Possessive;
     for (;;) {
+        if (jumpsToFollowingByte && !jumpToFollowingByte(choice, instruction)) {
+            choices.pop_back();
+            return false;
+        }
         if (skipListBase != noSkipList) {
             const std::uint32_t unvisitedKey = latestUnvisitedKey(skipListBase, static_cast<std::uint32_t>(choice.position + static_cast<std::size_t>(choice.nextCount) + 1));
             if (unvisitedKey == 0 || unvisitedKey - 1 < choice.position + static_cast<std::size_t>(choice.lastCount)) {
@@ -622,7 +877,7 @@ bool BacktrackingMachine::advanceRepetition(ProgramCounter& pc, std::size_t& pos
         }
         const Integer count = choice.nextCount;
         const bool isLastCandidate = count == choice.lastCount;
-        const std::size_t end = choice.position + static_cast<std::size_t>(count) * unitLength;
+        const std::size_t end = countsCodePoints ? choice.cursor : choice.position + static_cast<std::size_t>(count) * unitLength;
         bool accepted = skipListBase != noSkipList || !(memoActive && continuationSlot != noMemoSlot && alreadyVisitedAt(choice.pc, continuationSlot, end));
         if (accepted && bindsVariable && !bindings.bind(variable, count)) {
             accepted = false;
@@ -642,7 +897,7 @@ bool BacktrackingMachine::advanceRepetition(ProgramCounter& pc, std::size_t& pos
             if (isLastCandidate) {
                 choices.pop_back();
             } else {
-                choice.nextCount += choice.countStep;
+                stepCandidate();
             }
             return true;
         }
@@ -650,31 +905,30 @@ bool BacktrackingMachine::advanceRepetition(ProgramCounter& pc, std::size_t& pos
             choices.pop_back();
             return false;
         }
-        choice.nextCount += choice.countStep;
+        stepCandidate();
     }
 }
 
-std::optional<std::size_t> BacktrackingMachine::nextMarkedStart(std::size_t from) const
+std::optional<std::size_t> BacktrackingMachine::nextMarkedStart(const std::vector<std::uint64_t>& starts, std::size_t base, std::size_t from, std::size_t last)
 {
-    const std::size_t size = subject.size();
-    if (from > size) {
+    if (from > last) {
         return std::nullopt;
     }
-    std::size_t wordIndex = from / 64;
-    std::uint64_t word = matchStarts[wordIndex] & (~std::uint64_t{0} << (from % 64));
+    std::size_t wordIndex = (from - base) / 64;
+    std::uint64_t word = starts[wordIndex] & (~std::uint64_t{0} << ((from - base) % 64));
     while (word == 0) {
-        if (++wordIndex >= matchStarts.size()) {
+        if (++wordIndex >= starts.size()) {
             return std::nullopt;
         }
-        word = matchStarts[wordIndex];
+        word = starts[wordIndex];
     }
-    const std::size_t position = wordIndex * 64 + static_cast<std::size_t>(std::countr_zero(word));
-    return position <= size ? std::optional<std::size_t>{position} : std::nullopt;
+    const std::size_t position = base + wordIndex * 64 + static_cast<std::size_t>(std::countr_zero(word));
+    return position <= last ? std::optional<std::size_t>{position} : std::nullopt;
 }
 
 bool BacktrackingMachine::dfaPreferred()
 {
-    if (recordingFailures) {
+    if (recordingFailures || attemptsOnly) {
         return false;
     }
     const bool ambiguousPureLoops = pattern->analysis.hasAmbiguousLoops && program->memoizationAllowed;
@@ -705,6 +959,20 @@ LazyDfa& BacktrackingMachine::matchStartsDfa()
     return *unanchoredReverseDfa;
 }
 
+bool BacktrackingMachine::lacksRequiredLiteral(std::string_view text, std::size_t from) const
+{
+    const LiteralScanner& literal = pattern->analysis.requiredLiteral;
+    return !literal.isEmpty() && literal.find(text, from, requiredLiteralCursor) == std::string_view::npos;
+}
+
+void BacktrackingMachine::resetScanCursors()
+{
+    nextFewFirstByte.fill(unsetPosition);
+    requiredPrefixCursor = LiteralCursor{};
+    requiredLiteralCursor = LiteralCursor{};
+    innerLiteralCursor = LiteralCursor{};
+}
+
 std::optional<std::size_t> BacktrackingMachine::nextCandidateStart(std::size_t from) const
 {
     const PatternAnalysis& analysis = pattern->analysis;
@@ -718,13 +986,25 @@ std::optional<std::size_t> BacktrackingMachine::nextCandidateStart(std::size_t f
     if (size - from < analysis.minimumLength) {
         return std::nullopt;
     }
-    if (!analysis.requiredPrefix.empty()) {
-        const std::size_t found = subject.find(analysis.requiredPrefix, from);
+    if (!analysis.requiredPrefix.isEmpty()) {
+        const std::size_t found = analysis.requiredPrefix.find(subject, from, requiredPrefixCursor);
         return found == std::string_view::npos ? std::nullopt : std::optional<std::size_t>{found};
     }
     if (onlyFirstByte) {
         const void* found = std::memchr(subject.data() + from, *onlyFirstByte, size - from);
         return found ? std::optional<std::size_t>{static_cast<std::size_t>(static_cast<const char*>(found) - subject.data())} : std::nullopt;
+    }
+    if (!fewFirstBytes.empty()) {
+        std::size_t earliest = size;
+        for (std::size_t index = 0; index < fewFirstBytes.size(); ++index) {
+            std::size_t& next = nextFewFirstByte[index];
+            if (next < from || next == unsetPosition) {
+                const void* found = std::memchr(subject.data() + from, fewFirstBytes[index], size - from);
+                next = found ? static_cast<std::size_t>(static_cast<const char*>(found) - subject.data()) : size;
+            }
+            earliest = std::min(earliest, next);
+        }
+        return earliest < size ? std::optional<std::size_t>{earliest} : std::nullopt;
     }
     if (analysis.firstBytes) {
         const ByteSet& firstBytes = *analysis.firstBytes;
@@ -760,19 +1040,79 @@ std::size_t BacktrackingMachine::measureRun(const Instruction& instruction, std:
     if (known.start <= position && position < known.end) {
         return std::min(capacity, known.end - position);
     }
+    const bool knownRunAhead = known.end > known.start && known.start > position && known.start - position <= capacity;
+    const std::size_t scanned = knownRunAhead ? known.start - position : capacity;
+    const bool* member = byteSetMembership[instruction.operand].data();
     std::size_t count = 0;
-    while (count < capacity && set.contains(bytes[count])) {
+    while (count < scanned && member[bytes[count]]) {
         ++count;
-        if (position + count == known.start && known.end > known.start) {
-            known.start = position;
-            return std::min(capacity, known.end - position);
-        }
+    }
+    if (knownRunAhead && count == scanned) {
+        known.start = position;
+        return std::min(capacity, known.end - position);
     }
     const bool reachedTrueEnd = count < capacity || position + count == subject.size();
     if (count > 0 && reachedTrueEnd) {
         known = KnownRun{position, position + count};
     }
     return count;
+}
+
+BacktrackingMachine::CodePointRun BacktrackingMachine::measureCodePointRun(std::uint32_t matcherIndex, std::size_t position, Integer limit)
+{
+    const std::size_t size = subject.size();
+    const auto* bytes = reinterpret_cast<const unsigned char*>(subject.data());
+    KnownCodePointRun& known = knownCodePointRuns[matcherIndex];
+    if (known.start <= position && position < known.end) {
+        if (isUtf8ContinuationByte(bytes[position])) {
+            return CodePointRun{0, position};
+        }
+        if (position < known.probe) {
+            known.probe = known.start;
+            known.codePointsFromProbe = static_cast<std::size_t>(std::count_if(bytes + known.start, bytes + known.end, [](unsigned char byte) { return !isUtf8ContinuationByte(byte); }));
+        }
+        known.codePointsFromProbe -= static_cast<std::size_t>(std::count_if(bytes + known.probe, bytes + position, [](unsigned char byte) { return !isUtf8ContinuationByte(byte); }));
+        known.probe = position;
+        const auto count = static_cast<Integer>(known.codePointsFromProbe);
+        if (count <= limit) {
+            return CodePointRun{count, known.end};
+        }
+        return CodePointRun{limit, advanceCodePoints(position, limit)};
+    }
+    const CodePointMatcher& matcher = program->codePointMatchers[matcherIndex];
+    Integer count = 0;
+    std::size_t cursor = position;
+    while (count < limit && cursor < size) {
+        const std::size_t length = matcher.matchLength(bytes + cursor, size - cursor);
+        if (length == 0) {
+            break;
+        }
+        cursor += length;
+        ++count;
+    }
+    if (count > 0 && (count < limit || cursor == size)) {
+        known = KnownCodePointRun{position, cursor, position, static_cast<std::size_t>(count)};
+    }
+    return CodePointRun{count, cursor};
+}
+
+std::size_t BacktrackingMachine::advanceCodePoints(std::size_t position, Integer count) const
+{
+    const auto* bytes = reinterpret_cast<const unsigned char*>(subject.data());
+    for (Integer advanced = 0; advanced < count; ++advanced) {
+        const unsigned char lead = bytes[position];
+        position += lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+    }
+    return position;
+}
+
+std::size_t BacktrackingMachine::previousCodePointStart(std::size_t position) const
+{
+    const auto* bytes = reinterpret_cast<const unsigned char*>(subject.data());
+    do {
+        --position;
+    } while (isUtf8ContinuationByte(bytes[position]));
+    return position;
 }
 
 bool BacktrackingMachine::anchorHolds(AnchorKind anchor, std::size_t position) const
@@ -795,8 +1135,67 @@ bool BacktrackingMachine::anchorHolds(AnchorKind anchor, std::size_t position) c
         const bool wordAfter = position < size && isWordByte(static_cast<unsigned char>(subject[position]));
         return (wordBefore != wordAfter) == (anchor == AnchorKind::WordBoundary);
     }
+    case AnchorKind::UnicodeWordBoundary:
+    case AnchorKind::NotUnicodeWordBoundary:
+        return (wordCodePointEndsAt(position) != wordCodePointStartsAt(position)) == (anchor == AnchorKind::UnicodeWordBoundary);
     }
     return false;
+}
+
+bool BacktrackingMachine::wordCodePointStartsAt(std::size_t position) const
+{
+    if (position >= subject.size()) {
+        return false;
+    }
+    const auto* bytes = reinterpret_cast<const unsigned char*>(subject.data());
+    if (bytes[position] < 0x80) {
+        return isWordByte(bytes[position]);
+    }
+    char32_t codePoint = 0;
+    return decodeWellFormedUtf8(bytes + position, subject.size() - position, codePoint) != 0 && isUnicodeWordCodePoint(codePoint);
+}
+
+bool BacktrackingMachine::wordCodePointEndsAt(std::size_t position) const
+{
+    if (position == 0) {
+        return false;
+    }
+    const auto* bytes = reinterpret_cast<const unsigned char*>(subject.data());
+    if (bytes[position - 1] < 0x80) {
+        return isWordByte(bytes[position - 1]);
+    }
+    std::size_t start = position - 1;
+    while (start > 0 && position - start < 4 && isUtf8ContinuationByte(bytes[start])) {
+        --start;
+    }
+    char32_t codePoint = 0;
+    return decodeWellFormedUtf8(bytes + start, subject.size() - start, codePoint) == position - start && isUnicodeWordCodePoint(codePoint);
+}
+
+bool BacktrackingMachine::startLookBehindAt(ProgramCounter pc, const Instruction& instruction, std::size_t& position)
+{
+    const LookBehindSpecification& lookBehind = program->lookBehinds[instruction.operand];
+    if (position < lookBehind.minimumLength) {
+        return false;
+    }
+    const std::size_t latest = position - lookBehind.minimumLength;
+    const std::size_t earliest = position > lookBehind.maximumLength ? position - lookBehind.maximumLength : 0;
+    const auto* bytes = reinterpret_cast<const unsigned char*>(subject.data());
+    std::size_t chosen = unsetPosition;
+    for (std::size_t candidate = latest + 1; candidate-- > earliest;) {
+        if (lookBehind.firstBytes && (candidate >= subject.size() || !lookBehind.firstBytes->contains(bytes[candidate]))) {
+            continue;
+        }
+        if (chosen != unsetPosition) {
+            pushAlternative(pc + 1, chosen);
+        }
+        chosen = candidate;
+    }
+    if (chosen == unsetPosition) {
+        return false;
+    }
+    position = chosen;
+    return true;
 }
 
 bool BacktrackingMachine::matchBackReference(const Instruction& instruction, std::size_t& position) const
@@ -1018,6 +1417,9 @@ void BacktrackingMachine::pushAlternative(ProgramCounter target, std::size_t pos
 
 void BacktrackingMachine::saveRegister(RegisterKind kind, std::uint32_t index)
 {
+    if (choices.empty()) {
+        return;
+    }
     std::uint64_t previousValue = 0;
     switch (kind) {
     case RegisterKind::CaptureSlot:

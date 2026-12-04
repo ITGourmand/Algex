@@ -3,12 +3,16 @@
 #include "Algex/CompiledPattern.hpp"
 
 #include <algorithm>
+#include <limits>
+#include <map>
+#include <memory>
 
 namespace Algex {
 
 namespace {
 
 constexpr std::size_t maximumNfaStates = 10'000;
+constexpr std::size_t maximumCachedCodePointAutomata = 64;
 
 class NfaBuilder {
 public:
@@ -25,6 +29,27 @@ public:
         try {
             const std::uint32_t match = add(NfaState{.kind = NfaStateKind::Match});
             nfa.start = buildNode(syntax.root, match);
+        } catch (const TooLarge&) {
+            return std::nullopt;
+        }
+        computeByteClasses();
+        return std::move(nfa);
+    }
+
+    std::optional<Nfa> buildSequence(std::span<const NodeIndex> elements)
+    {
+        try {
+            std::uint32_t chained = add(NfaState{.kind = NfaStateKind::Match});
+            if (direction == NfaDirection::Forward) {
+                for (std::size_t element = elements.size(); element-- > 0;) {
+                    chained = buildNode(elements[element], chained);
+                }
+            } else {
+                for (const NodeIndex element : elements) {
+                    chained = buildNode(element, chained);
+                }
+            }
+            nfa.start = chained;
         } catch (const TooLarge&) {
             return std::nullopt;
         }
@@ -104,6 +129,8 @@ private:
             return buildLiteral(node, next);
         case PatternNodeKind::ByteClass:
             return consume(node.byteSet, next);
+        case PatternNodeKind::CodePointClass:
+            return buildCodePointClass(node.codePoints, next);
         case PatternNodeKind::Sequence:
             return buildSequence(node, next);
         case PatternNodeKind::Alternation: {
@@ -162,6 +189,161 @@ private:
         return chained;
     }
 
+    struct ByteRange {
+        unsigned char first = 0;
+        unsigned char last = 0;
+    };
+
+    struct Utf8TrieBuilder {
+        NfaBuilder& builder;
+        const std::vector<std::vector<ByteRange>>& paths;
+        std::uint32_t accept;
+        std::map<std::vector<ByteRangeTransition>, std::uint32_t> internedStates;
+
+        std::uint32_t build(const std::vector<std::uint32_t>& members, std::size_t depth)
+        {
+            std::vector<unsigned> cuts;
+            for (const std::uint32_t member : members) {
+                cuts.push_back(paths[member][depth].first);
+                cuts.push_back(paths[member][depth].last + 1u);
+            }
+            std::ranges::sort(cuts);
+            cuts.erase(std::ranges::unique(cuts).begin(), cuts.end());
+            std::vector<ByteRangeTransition> transitions;
+            for (std::size_t cut = 0; cut + 1 < cuts.size(); ++cut) {
+                std::vector<std::uint32_t> continuing;
+                bool ends = false;
+                for (const std::uint32_t member : members) {
+                    const ByteRange range = paths[member][depth];
+                    if (range.first > cuts[cut] || range.last < cuts[cut]) {
+                        continue;
+                    }
+                    if (paths[member].size() == depth + 1) {
+                        ends = true;
+                    } else {
+                        continuing.push_back(member);
+                    }
+                }
+                if (!ends && continuing.empty()) {
+                    continue;
+                }
+                std::uint32_t target = accept;
+                if (!continuing.empty()) {
+                    target = build(continuing, depth + 1);
+                    if (ends) {
+                        target = builder.split(accept, target);
+                    }
+                }
+                const auto first = static_cast<unsigned char>(cuts[cut]);
+                const auto last = static_cast<unsigned char>(cuts[cut + 1] - 1);
+                if (!transitions.empty() && transitions.back().next == target && transitions.back().last + 1u == first) {
+                    transitions.back().last = last;
+                } else {
+                    transitions.push_back(ByteRangeTransition{first, last, target});
+                }
+            }
+            const auto [found, inserted] = internedStates.try_emplace(transitions, 0);
+            if (inserted) {
+                found->second = builder.consumeRanges(transitions);
+            }
+            return found->second;
+        }
+    };
+
+    std::uint32_t consumeRanges(const std::vector<ByteRangeTransition>& transitions)
+    {
+        const auto firstTransition = static_cast<std::uint32_t>(nfa.rangeTransitions.size());
+        nfa.rangeTransitions.insert(nfa.rangeTransitions.end(), transitions.begin(), transitions.end());
+        return add(NfaState{.kind = NfaStateKind::ConsumeByteRanges, .firstRangeTransition = firstTransition, .rangeTransitionCount = static_cast<std::uint32_t>(transitions.size())});
+    }
+
+    struct CodePointAutomaton {
+        std::vector<NfaState> states;
+        std::vector<ByteRangeTransition> transitions;
+        std::uint32_t start = 0;
+    };
+
+    static constexpr std::uint32_t acceptPlaceholder = std::numeric_limits<std::uint32_t>::max();
+
+    std::uint32_t buildCodePointClass(const CodePointSet& codePoints, std::uint32_t next)
+    {
+        const std::shared_ptr<const CodePointAutomaton> shared = sharedCodePointAutomaton(codePoints);
+        const CodePointAutomaton& automaton = *shared;
+        const auto stateOffset = static_cast<std::uint32_t>(nfa.states.size());
+        const auto transitionOffset = static_cast<std::uint32_t>(nfa.rangeTransitions.size());
+        const auto relocated = [&](std::uint32_t target) { return target == acceptPlaceholder ? next : target + stateOffset; };
+        for (NfaState state : automaton.states) {
+            state.next = relocated(state.next);
+            state.alternative = relocated(state.alternative);
+            state.firstRangeTransition += transitionOffset;
+            add(state);
+        }
+        for (ByteRangeTransition transition : automaton.transitions) {
+            transition.next = relocated(transition.next);
+            nfa.rangeTransitions.push_back(transition);
+        }
+        return relocated(automaton.start);
+    }
+
+    std::shared_ptr<const CodePointAutomaton> sharedCodePointAutomaton(const CodePointSet& codePoints)
+    {
+        thread_local std::map<std::pair<NfaDirection, std::vector<CodePointRange>>, std::shared_ptr<const CodePointAutomaton>> cache;
+        auto key = std::pair{direction, codePoints.ranges()};
+        if (const auto found = cache.find(key); found != cache.end()) {
+            return found->second;
+        }
+        auto built = std::make_shared<const CodePointAutomaton>(buildCodePointAutomaton(codePoints));
+        if (cache.size() < maximumCachedCodePointAutomata) {
+            cache.emplace(std::move(key), built);
+        }
+        return built;
+    }
+
+    CodePointAutomaton buildCodePointAutomaton(const CodePointSet& codePoints)
+    {
+        std::vector<std::vector<ByteRange>> paths;
+        for (const std::vector<ByteSet>& sequence : codePoints.utf8Sequences()) {
+            std::vector<ByteRange> path;
+            for (const ByteSet& bytes : sequence) {
+                unsigned first = 0;
+                while (!bytes.contains(static_cast<unsigned char>(first))) {
+                    ++first;
+                }
+                unsigned last = first;
+                while (last < 255 && bytes.contains(static_cast<unsigned char>(last + 1))) {
+                    ++last;
+                }
+                path.push_back(ByteRange{static_cast<unsigned char>(first), static_cast<unsigned char>(last)});
+            }
+            if (direction == NfaDirection::Reverse) {
+                std::ranges::reverse(path);
+            }
+            paths.push_back(std::move(path));
+        }
+        Nfa scratch;
+        std::swap(scratch, nfa);
+        std::uint32_t start = 0;
+        if (paths.empty()) {
+            start = consume(ByteSet{}, acceptPlaceholder);
+        } else {
+            std::vector<std::uint32_t> members(paths.size());
+            for (std::uint32_t member = 0; member < members.size(); ++member) {
+                members[member] = member;
+            }
+            Utf8TrieBuilder trie{*this, paths, acceptPlaceholder, {}};
+            start = trie.build(members, 0);
+        }
+        std::swap(scratch, nfa);
+        if (!scratch.byteSets.empty()) {
+            for (NfaState& state : scratch.states) {
+                if (state.kind == NfaStateKind::ConsumeByte) {
+                    state.byteSet = internByteSet(scratch.byteSets[state.byteSet]);
+                }
+            }
+        }
+        return CodePointAutomaton{std::move(scratch.states), std::move(scratch.rangeTransitions), start};
+    }
+
     std::uint32_t buildSequence(const PatternNode& node, std::uint32_t next)
     {
         std::uint32_t chained = next;
@@ -212,25 +394,46 @@ private:
     {
         std::array<std::uint16_t, 256> classOf{};
         std::uint16_t classCount = 1;
-        for (const ByteSet& set : nfa.byteSets) {
-            std::array<std::int32_t, 512> refined;
-            refined.fill(-1);
+        const auto refine = [&](auto&& partOf) {
             std::uint16_t refinedCount = 0;
+            std::array<std::uint16_t, 256> refinedClassOf{};
+            std::vector<std::pair<std::uint32_t, std::uint16_t>> seen;
             for (unsigned byte = 0; byte < 256; ++byte) {
-                const std::size_t key = classOf[byte] * 2 + (set.contains(static_cast<unsigned char>(byte)) ? 1 : 0);
-                if (refined[key] < 0) {
-                    refined[key] = refinedCount++;
+                const std::uint32_t key = (std::uint32_t{classOf[byte]} << 16) | partOf(static_cast<unsigned char>(byte));
+                const auto known = std::ranges::find(seen, key, &std::pair<std::uint32_t, std::uint16_t>::first);
+                if (known != seen.end()) {
+                    refinedClassOf[byte] = known->second;
+                    continue;
                 }
-                classOf[byte] = static_cast<std::uint16_t>(refined[key]);
+                seen.emplace_back(key, refinedCount);
+                refinedClassOf[byte] = refinedCount++;
             }
+            classOf = refinedClassOf;
             classCount = refinedCount;
+        };
+        for (const ByteSet& set : nfa.byteSets) {
+            refine([&](unsigned char byte) { return set.contains(byte) ? 1u : 0u; });
+        }
+        if (!nfa.rangeTransitions.empty()) {
+            std::array<bool, 257> startsSegment{};
+            for (const ByteRangeTransition& transition : nfa.rangeTransitions) {
+                startsSegment[transition.first] = true;
+                startsSegment[transition.last + 1u] = true;
+            }
+            std::array<std::uint16_t, 256> segmentOf{};
+            std::uint16_t segment = 0;
+            for (unsigned byte = 0; byte < 256; ++byte) {
+                segment = static_cast<std::uint16_t>(segment + (startsSegment[byte] && byte > 0 ? 1 : 0));
+                segmentOf[byte] = segment;
+            }
+            refine([&](unsigned char byte) { return std::uint32_t{segmentOf[byte]}; });
         }
         nfa.representativeOfClass.assign(classCount, 0);
-        std::vector<bool> seen(classCount, false);
+        std::vector<bool> seenClass(classCount, false);
         for (unsigned byte = 0; byte < 256; ++byte) {
             nfa.byteClassOf[byte] = static_cast<std::uint8_t>(classOf[byte]);
-            if (!seen[classOf[byte]]) {
-                seen[classOf[byte]] = true;
+            if (!seenClass[classOf[byte]]) {
+                seenClass[classOf[byte]] = true;
                 nfa.representativeOfClass[classOf[byte]] = static_cast<std::uint8_t>(byte);
             }
         }
@@ -249,6 +452,11 @@ private:
 std::optional<Nfa> buildNfa(const CompiledPattern& pattern, NfaDirection direction)
 {
     return NfaBuilder(pattern, direction).build();
+}
+
+std::optional<Nfa> buildSequenceNfa(const CompiledPattern& pattern, std::span<const NodeIndex> elements, NfaDirection direction)
+{
+    return NfaBuilder(pattern, direction).buildSequence(elements);
 }
 
 }

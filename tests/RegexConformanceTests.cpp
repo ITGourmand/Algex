@@ -149,7 +149,7 @@ ALGEX_TEST(RegexConformance, SyntaxErrorsPointAtTheProblem)
     expectError("a{3,1}", 1, "minimum");
     expectError("\\q", 0, "unknown escape");
     expectError("{2}", 0, "literal brace");
-    expectError("(?<=a+)b", 0, "fixed length");
+    expectError("(?<=a+)b", 0, "bounded length");
     expectError("\\2(a)", 0, "does not exist");
     expectError("(?<x>a)(?<x>b)", 10, "already defined");
     expectError("(?z)", 2, "unknown construct");

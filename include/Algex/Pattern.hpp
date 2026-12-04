@@ -18,6 +18,21 @@ namespace Algex {
 
 struct CompiledPattern;
 
+class MatchCursor {
+public:
+    [[nodiscard]] std::optional<Match> next();
+
+private:
+    friend class Pattern;
+    MatchCursor(std::shared_ptr<const CompiledPattern> compiledPattern, std::string_view text, std::size_t from, MatchLimits limits);
+
+    std::shared_ptr<const CompiledPattern> compiled;
+    std::string_view subject;
+    std::size_t position = 0;
+    MatchLimits limits;
+    bool started = false;
+};
+
 class Pattern {
 public:
     static std::expected<Pattern, CompileError> compile(std::string_view patternText, std::string_view conditionText = {}, PatternOptions options = {});
@@ -27,6 +42,7 @@ public:
     [[nodiscard]] std::optional<Match> matchWhole(std::string_view text, MatchLimits limits = {}) const;
     [[nodiscard]] std::optional<Match> findFirst(std::string_view text, std::size_t from = 0, MatchLimits limits = {}) const;
     [[nodiscard]] std::vector<Match> findAll(std::string_view text, MatchLimits limits = {}) const;
+    [[nodiscard]] MatchCursor findEach(std::string_view text, std::size_t from = 0, MatchLimits limits = {}) const;
 
     [[nodiscard]] Explanation explain(std::string_view text, MatchLimits limits = {}) const;
     [[nodiscard]] std::vector<std::string> generateExamples(GenerationOptions options = {}) const;

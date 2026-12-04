@@ -131,7 +131,7 @@ export class Pattern {
         this.#handle = response.handle;
         this.source = source;
         this.where = options.where;
-        this.flags = Object.freeze({ ignoreCase: options.ignoreCase, multiline: options.multiline, dotAll: options.dotAll, extended: options.extended });
+        this.flags = Object.freeze({ ignoreCase: options.ignoreCase, multiline: options.multiline, dotAll: options.dotAll, extended: options.extended, unicode: options.unicode });
         this.variables = Object.freeze(response.variables);
         this.groupNames = Object.freeze(response.groupNames);
         this.groupCount = response.groupNames.length - 1;
@@ -225,12 +225,12 @@ export function bindAlgex(core) {
     const { version } = bridge.request('algex_version');
     return Object.freeze({
         version,
-        compile(source, { where = '', ignoreCase = false, multiline = false, dotAll = false, extended = false } = {}) {
-            const flags = (ignoreCase ? 1 : 0) | (multiline ? 2 : 0) | (dotAll ? 4 : 0) | (extended ? 8 : 0);
+        compile(source, { where = '', ignoreCase = false, multiline = false, dotAll = false, extended = false, unicode = true } = {}) {
+            const flags = (ignoreCase ? 1 : 0) | (multiline ? 2 : 0) | (dotAll ? 4 : 0) | (extended ? 8 : 0) | (unicode ? 16 : 0);
             const response = bridge.withTexts([source, where], (pattern, condition) =>
                 bridge.request('algex_compile', pattern.pointer, pattern.size, condition.pointer, condition.size, flags),
             );
-            return new Pattern(constructionToken, bridge, response, source, { where, ignoreCase, multiline, dotAll, extended });
+            return new Pattern(constructionToken, bridge, response, source, { where, ignoreCase, multiline, dotAll, extended, unicode });
         },
     });
 }

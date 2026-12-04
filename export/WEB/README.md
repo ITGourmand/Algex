@@ -18,7 +18,10 @@ addition.explain('12+30=43').report;                            // where and why
 
 - `test`, `testWhole`, `matchWhole`, `search`, `findAll`, `matchAll`, `explain`, `examples`, `counterExamples`;
   matches look like those of `RegExp.prototype.exec`, plus `end` and typed `variables`.
+- The text is read as characters: `.{3}` matches `'été'`, `\w+` takes `'déjà'`, `\p{Lu}` and `ignoreCase` know
+  every letter, `len(w)` counts characters; `{ unicode: false }` reads UTF-8 bytes instead.
 - The WebAssembly is embedded in the module: nothing to serve beside it. TypeScript types included.
 
-Syntax, documentation and the C++, Python and command-line versions: <https://github.com/ITGourmand/Algex>.
+Documentation: <https://itgourmand.github.io/Algex/docs/javascript.html>; syntax: <https://itgourmand.github.io/Algex/docs/syntax.html>;
+source and the C++, Python and command-line versions: <https://github.com/ITGourmand/Algex>.
 Try it in the browser: <https://itgourmand.github.io/Algex/>.

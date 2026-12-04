@@ -22,7 +22,7 @@ std::vector<std::size_t> markedStarts(const CompiledPattern& pattern, std::strin
 {
     LazyDfa reverse(*pattern.reverseNfa(), LazyDfa::Mode::Unanchored);
     std::vector<std::uint64_t> bits;
-    expectTrue(reverse.markMatchStarts(text, 0, bits), "the reverse automaton does not give up");
+    expectTrue(reverse.markMatchStarts(text, 0, text.size(), bits), "the reverse automaton does not give up");
     std::vector<std::size_t> starts;
     for (std::size_t position = 0; position <= text.size(); ++position) {
         if ((bits[position / 64] >> (position % 64)) & 1) {
@@ -45,9 +45,11 @@ ALGEX_TEST(Automaton, ExactAutomataDecideWholeMatchesAndSearches)
     expectTrue(anchored.matchesWhole("abab") == DfaVerdict::Rejected, "abab lacks the final c");
     expectTrue(anchored.matchesWhole("abbc") == DfaVerdict::Rejected, "abbc");
     LazyDfa unanchored(*forward, LazyDfa::Mode::Unanchored);
-    expectTrue(unanchored.containsMatch("xxabcxx", 0) == DfaVerdict::Accepted, "a match inside the text");
-    expectTrue(unanchored.containsMatch("xxabxx", 0) == DfaVerdict::Rejected, "no c, no match");
-    expectTrue(unanchored.containsMatch("c....", 1) == DfaVerdict::Rejected, "matches before `from` are ignored");
+    std::size_t end = 0;
+    expectTrue(unanchored.findEarliestMatchEnd("xxabcxx", 0, end) == DfaVerdict::Accepted && end == 5, "a match inside the text ends after its c");
+    expectTrue(unanchored.findEarliestMatchEnd("xxabxx", 0, end) == DfaVerdict::Rejected, "no c, no match");
+    expectTrue(unanchored.findEarliestMatchEnd("c....", 1, end) == DfaVerdict::Rejected, "matches before `from` are ignored");
+    expectTrue(unanchored.findEarliestMatchEnd("xxcxxabc", 3, end) == DfaVerdict::Accepted && end == 8, "the earliest end after `from`");
     const std::vector<std::size_t> starts = markedStarts(*pattern, "xabcac");
     expectTrue(starts == std::vector<std::size_t>({1, 3, 4, 5}), "the positions followed by (ab|a)*c start a match, the b at 2 does not");
 }

@@ -1,5 +1,8 @@
 #include "Algex/CompiledExpression.hpp"
 
+#include "Algex/TextOffsets.hpp"
+#include "Algex/Unicode.hpp"
+
 #include <algorithm>
 #include <array>
 #include <format>
@@ -79,6 +82,7 @@ struct CompiledExpression::Emitter {
     const ExpressionTree& tree;
     const VariableTable& variables;
     CompiledExpression& output;
+    bool textInCodePoints = false;
     std::size_t currentDepth = 0;
 
     void append(Opcode opcode, std::uint32_t operand, Integer constant, int stackEffect, std::size_t sourcePosition)
@@ -102,6 +106,9 @@ struct CompiledExpression::Emitter {
         case Opcode::Upper:
         case Opcode::Lower:
         case Opcode::Reverse:
+        case Opcode::UnicodeUpper:
+        case Opcode::UnicodeLower:
+        case Opcode::CodePointReverse:
         case Opcode::ToText:
         case Opcode::ToHexadecimalText:
             return true;
@@ -142,6 +149,24 @@ struct CompiledExpression::Emitter {
             return Opcode::Greater;
         default:
             return Opcode::GreaterOrEqual;
+        }
+    }
+
+    static Opcode codePointVariantOf(Opcode opcode)
+    {
+        switch (opcode) {
+        case Opcode::Length:
+            return Opcode::CodePointLength;
+        case Opcode::Upper:
+            return Opcode::UnicodeUpper;
+        case Opcode::Lower:
+            return Opcode::UnicodeLower;
+        case Opcode::Reverse:
+            return Opcode::CodePointReverse;
+        case Opcode::Substring:
+            return Opcode::CodePointSubstring;
+        default:
+            return opcode;
         }
     }
 
@@ -283,7 +308,8 @@ struct CompiledExpression::Emitter {
                 emit(argument);
             }
             const auto argumentCount = static_cast<int>(node.operands.size());
-            append(functionOpcodeFor(node.function), static_cast<std::uint32_t>(argumentCount), 0, 1 - argumentCount, node.sourceStart);
+            append(textInCodePoints ? codePointVariantOf(functionOpcodeFor(node.function)) : functionOpcodeFor(node.function), static_cast<std::uint32_t>(argumentCount), 0, 1 - argumentCount,
+                node.sourceStart);
             return;
         }
         default:
@@ -316,10 +342,10 @@ struct CompiledExpression::Emitter {
     }
 };
 
-std::expected<CompiledExpression, CompileError> CompiledExpression::compile(const ExpressionTree& tree, ExpressionNodeIndex root, const VariableTable& variables)
+std::expected<CompiledExpression, CompileError> CompiledExpression::compile(const ExpressionTree& tree, ExpressionNodeIndex root, const VariableTable& variables, bool textInCodePoints)
 {
     CompiledExpression compiled;
-    Emitter emitter{tree, variables, compiled};
+    Emitter emitter{tree, variables, compiled, textInCodePoints};
     try {
         emitter.emit(root);
     } catch (const Emitter::EmitFailure& failure) {
@@ -610,6 +636,29 @@ EvaluationStatus CompiledExpression::executeTextStep(const Step& step, TextAware
         stack[top - 1].text = reversed;
         return EvaluationStatus::Valid;
     }
+    case Opcode::CodePointLength:
+        stack[top - 1].integer = static_cast<Integer>(countCharacters(stack[top - 1].text));
+        return EvaluationStatus::Valid;
+    case Opcode::UnicodeUpper:
+    case Opcode::UnicodeLower: {
+        std::string& converted = textScratch.next();
+        appendWithSimpleCase(stack[top - 1].text, step.opcode == Opcode::UnicodeUpper, converted);
+        if (!fitsTextLimit(converted.size())) {
+            return EvaluationStatus::TextTooLong;
+        }
+        stack[top - 1].text = converted;
+        return EvaluationStatus::Valid;
+    }
+    case Opcode::CodePointReverse: {
+        std::string& reversed = textScratch.next();
+        appendCodePointsReversed(stack[top - 1].text, reversed);
+        stack[top - 1].text = reversed;
+        return EvaluationStatus::Valid;
+    }
+    case Opcode::CodePointSubstring:
+        top -= 2;
+        stack[top - 1].text = codePointSubstring(stack[top - 1].text, stack[top].integer, stack[top + 1].integer);
+        return EvaluationStatus::Valid;
     case Opcode::ToInteger:
         return Arithmetic::parseDecimal(stack[top - 1].text, true, stack[top - 1].integer);
     case Opcode::ToText:

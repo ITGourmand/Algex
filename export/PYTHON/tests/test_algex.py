@@ -1,4 +1,5 @@
 import pickle
+import sys
 import threading
 from pathlib import Path
 
@@ -82,22 +83,25 @@ def test_bytes_subjects_give_bytes():
     assert match.group("data") == b"\xff\xfe"
     assert match.variables == {"n": 2}
     assert algex.compile(NETSTRING).fullmatch(b"1:x,").group() == b"1:x,"
-    text = algex.compile(r"(?<w>.+)!", "len(w) == 2").fullmatch(b"\xc3\xa9!")
+    text = algex.compile(r"(?<w>.+)!", "len(w) == 1").fullmatch(b"\xc3\xa9!")
     assert text.variables == {"w": b"\xc3\xa9"}
+    assert algex.compile(r"(?<w>.+)!", "len(w) == 2", unicode=False).fullmatch(b"\xc3\xa9!") is not None
 
 
-def test_str_offsets_are_code_points_while_matching_reads_bytes():
+def test_str_offsets_are_code_points():
     pattern = algex.compile(NETSTRING)
     text = "é 2:ab,"
     match = pattern.search(text)
     assert match.span() == (2, 7)
     assert text[match.start():match.end()] == match.group() == "2:ab,"
-    assert pattern.fullmatch("2:é,").group("data") == "é"
-    assert pattern.fullmatch("1:é,") is None
+    assert pattern.fullmatch("1:é,").group("data") == "é"
+    assert pattern.fullmatch("2:é,") is None
+    assert algex.compile(NETSTRING, unicode=False).fullmatch("2:é,").group("data") == "é"
     stream = "é1:a,1:b,"
     assert pattern.search(stream, pos=5).span() == (5, 9)
     assert pattern.search(stream, pos=1).span() == (1, 5)
-    assert algex.compile(r"(?<w>[^!]+)!", "len(w) == 2").fullmatch("é!").variables == {"w": "é"}
+    assert algex.compile(r"(?<w>[^!]+)!", "len(w) == 1").fullmatch("é!").variables == {"w": "é"}
+    assert algex.compile(r"(?<w>[^!]+)!", "len(w) == 2", unicode=False).fullmatch("é!").variables == {"w": "é"}
 
 
 def test_explanations():
@@ -180,6 +184,7 @@ def test_wrong_argument_types():
         pattern.matches("a", max_backtracks=-1)
 
 
+@pytest.mark.skipif(sys.platform == "emscripten", reason="Pyodide has no threads")
 def test_threads_share_a_pattern():
     pattern = algex.compile(NETSTRING)
     text = "3:abc,5:hello," * 20000
@@ -199,3 +204,53 @@ def test_threads_share_a_pattern():
 
 def test_disassemble():
     assert "Match" in algex.compile("ab").disassemble()
+
+
+def test_str_patterns_read_characters_by_default():
+    pattern = algex.compile(NETSTRING)
+    match = pattern.search("x 3:été,")
+    assert pattern.unicode and match is not None
+    assert (match["data"], match.span(), match.span("data")) == ("été", (2, 8), (4, 7))
+    assert algex.compile(r"[à-ü]+\W").fullmatch("éèü€") is not None
+    assert algex.compile(r"(?<w>\w+) (?<n>\d+)", "n == len(w)").fullmatch("déjà 4") is not None
+    assert algex.compile(r"\p{Lu}\p{Ll}+\b").search("à Paris") is not None
+    assert algex.compile("ÉTÉ", ignore_case=True).fullmatch("été") is not None
+    assert algex.compile(".{3}", unicode=False).fullmatch("été") is None
+    assert algex.compile("ÉTÉ", ignore_case=True, unicode=False).fullmatch("été") is None
+
+
+def test_bytes_patterns_read_bytes_by_default():
+    assert not algex.compile(b".{2}").unicode
+    assert algex.compile(b".{2}").fullmatch(b"\xc3\xa9") is not None
+    assert algex.compile(b".{2}", unicode=True).fullmatch(b"\xc3\xa9\xc3\xa9") is not None
+    assert algex.compile(b"(?u).{2}").fullmatch(b"\xc3\xa9\xc3\xa9") is not None
+
+
+def test_unicode_flag_is_kept_by_repr_and_pickle():
+    assert repr(algex.compile("(?<w>.{3})", "len(w) == 3")) == "algex.compile('(?<w>.{3})', where='len(w) == 3')"
+    pattern = algex.compile("a.", unicode=False)
+    assert repr(pattern) == "algex.compile('a.', unicode=False)"
+    assert repr(algex.compile(b"a.", unicode=True)) == "algex.compile(b'a.', unicode=True)"
+    copy = pickle.loads(pickle.dumps(pattern))
+    assert not copy.unicode and copy.fullmatch("a\xe9") is None
+    older = algex.Pattern.__new__(algex.Pattern)
+    older.__setstate__(("a.", "", False, False, False, False))
+    assert not older.unicode and older.fullmatch("ab") is not None
+
+
+def test_finditer_is_lazy():
+    pattern = algex.compile(r"\w+")
+    iterator = pattern.finditer("un deux trois")
+    assert iter(iterator) is iterator
+    assert next(iterator).group() == "un"
+    assert [match.group() for match in iterator] == ["deux", "trois"]
+    assert [match.span() for match in pattern.finditer("un deux trois", 3)] == [(3, 7), (8, 13)]
+    huge = "mot " * 1_000_000
+    first = next(pattern.finditer(huge))
+    assert first.span() == (0, 3)
+
+
+def test_patterns_and_matches_are_generic():
+    assert algex.Pattern[str] is not algex.Pattern
+    assert algex.Match[bytes].__origin__ is algex.Match
+    assert algex.Explanation[str].__args__ == (str,)

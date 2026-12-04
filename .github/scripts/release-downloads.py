@@ -21,6 +21,7 @@ WHEEL_SYSTEMS = [
     ("macOS x86-64 (macOS 14+)", lambda platform: platform.startswith("macosx") and "x86_64" in platform),
     ("Windows x86-64", lambda platform: platform == "win_amd64"),
     ("Windows ARM64", lambda platform: platform == "win_arm64"),
+    ("Pyodide (WebAssembly, in the browser)", lambda platform: platform.endswith("wasm32")),
 ]
 
 
@@ -48,8 +49,14 @@ def main():
     lines = ["", "## Downloads", ""]
 
     lines += ["### 🐧 Linux", "", "| File | Contents |", "|---|---|"]
-    for name in present(r"algex-.*-linux-x86_64\.tar\.gz"):
-        lines.append(f"| {link(name)} | `bin/algex`, fully static: runs on any x86-64 Linux; `lib/libAlgex.a` and `include/Algex/` |")
+    for architecture, label in (("x86_64", "x86-64"), ("aarch64", "ARM64")):
+        for name in present(rf"algex-.*-linux-{architecture}\.tar\.gz"):
+            lines.append(f"| {link(name)} | `bin/algex`, fully static: runs on any {label} Linux; `lib/libAlgex.a` and `include/Algex/` |")
+
+    if macos := present(r"algex-.*-macos-arm64\.tar\.gz"):
+        lines += ["", "### 🍎 macOS", "", "| File | Contents |", "|---|---|"]
+        for name in macos:
+            lines.append(f"| {link(name)} | `bin/algex` for Apple silicon, macOS 14 or later; `lib/libAlgex.a` and `include/Algex/` |")
 
     lines += ["", "### 🪟 Windows", "", "| File | Contents |", "|---|---|"]
     for name in present(r"algex-.*-windows-x86_64\.zip"):
@@ -90,12 +97,15 @@ def main():
             cells = [f"[whl]({url(wheels[system][column])})" if column in wheels[system] else "" for column in ordered_columns]
             lines.append(f"| {system} | " + " | ".join(cells) + " |")
         lines += ["", "</details>"]
+    for name in present(rf"algex-{re.escape(version)}\.tar\.gz"):
+        lines += ["", f"{link(name)}: the source distribution, which pip builds where no wheel exists (a C++23 compiler is needed: GCC 14, Clang 19, Apple Clang 16 or clang-cl)."]
 
     lines += ["", "### 🌐 JavaScript and WebAssembly", ""]
     if enabled("PUBLISH_NPM"):
         lines += ["```sh", f"npm install algex@{version}", "```", ""]
     if enabled("DEPLOY_PLAYGROUND"):
-        lines += [f"Playground online: https://{owner.lower()}.github.io/{repository_name}/", ""]
+        site = f"https://{owner.lower()}.github.io/{repository_name}/"
+        lines += [f"Playground online: {site}, documentation: {site}docs/", ""]
     lines += ["| File | Contents |", "|---|---|"]
     for name in present(r"algex-[0-9].*\.tgz"):
         lines.append(f"| {link(name)} | npm package, types included: `npm install {url(name)}`, then `import {{ loadAlgex }} from 'algex'` |")

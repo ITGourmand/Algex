@@ -224,7 +224,7 @@ ALGEX_TEST(Recursion, ErrorsAreReportedAtCompileTime)
 {
     expectTrue(compileErrorOf("(?&nope)").contains("does not exist"), "unknown group");
     expectTrue(compileErrorOf("(?3)(a)").contains("does not exist"), "unknown group number");
-    expectTrue(compileErrorOf("(?<=(?R))a").contains("fixed length"), "recursion inside a lookbehind");
+    expectTrue(compileErrorOf("(?<=(?R))a").contains("bounded length"), "recursion inside a lookbehind");
     expectTrue(compileErrorOf("(?R").contains("`)` expected"), "unclosed call");
 }
 

@@ -46,6 +46,7 @@ struct PatternOptions {
     bool multiline = false;
     bool dotMatchesNewline = false;
     bool extendedSyntax = false;
+    bool unicode = true;
 };
 
 struct MatchLimits {

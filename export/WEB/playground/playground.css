@@ -129,6 +129,12 @@ select {
     white-space: nowrap;
 }
 
+.documentation-link {
+    color: var(--structure);
+    text-underline-offset: 0.18em;
+    white-space: nowrap;
+}
+
 .preset-label {
     color: var(--muted);
 }

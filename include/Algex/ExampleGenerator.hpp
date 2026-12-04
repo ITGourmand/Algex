@@ -62,6 +62,7 @@ private:
     void appendThenExpand(std::string_view text, const Continuation* next);
     bool activateConstraintsOf(NodeIndex index);
     void offerCandidate();
+    [[nodiscard]] std::uint64_t choiceFor(NodeIndex index) const;
     [[nodiscard]] unsigned char pickByte(const ByteSet& set, NodeIndex index) const;
 
     std::shared_ptr<const CompiledPattern> pattern;

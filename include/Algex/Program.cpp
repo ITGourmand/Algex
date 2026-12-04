@@ -57,9 +57,8 @@ std::string describeCount(const Program& program, std::uint32_t countIndex, cons
 
 }
 
-CountWindow Program::resolveCountWindow(std::uint32_t countIndex, VariableMask boundVariables, VariableValues values) const
+CountWindow Program::resolveVariableCountWindow(const CountSpecification& count, VariableMask boundVariables, VariableValues values) const
 {
-    const CountSpecification& count = counts[countIndex];
     CountWindow window{count.constantMinimum, count.constantMaximum};
     if (count.countVariable != noVariable && (boundVariables & maskOf(count.countVariable)) != 0) {
         const Integer value = values.integers[count.countVariable];
@@ -108,6 +107,8 @@ std::string_view nameOf(Opcode opcode)
         return "MatchByte";
     case Opcode::MatchByteSet:
         return "MatchByteSet";
+    case Opcode::MatchCodePointSet:
+        return "MatchCodePointSet";
     case Opcode::MatchLiteral:
         return "MatchLiteral";
     case Opcode::MatchLiteralIgnoringCase:
@@ -136,6 +137,8 @@ std::string_view nameOf(Opcode opcode)
         return "MatchExpression";
     case Opcode::RepeatByteSet:
         return "RepeatByteSet";
+    case Opcode::RepeatCodePointSet:
+        return "RepeatCodePointSet";
     case Opcode::RepeatLiteral:
         return "RepeatLiteral";
     case Opcode::LoopStart:
@@ -177,6 +180,9 @@ std::string disassemble(const Program& program, const VariableTable& variables, 
         case Opcode::MatchByteSet:
             details = program.byteSets[instruction.operand].describe();
             break;
+        case Opcode::MatchCodePointSet:
+            details = program.codePointMatchers[instruction.operand].members().describe();
+            break;
         case Opcode::MatchLiteral:
         case Opcode::MatchLiteralIgnoringCase:
             details = quoteForDisplay(program.literals[instruction.operand]);
@@ -213,6 +219,9 @@ std::string disassemble(const Program& program, const VariableTable& variables, 
         case Opcode::RepeatByteSet:
             details = std::format("{} {} {}", program.byteSets[instruction.operand].describe(), describeCount(program, instruction.countIndex, variables), describeMode(instruction.mode));
             break;
+        case Opcode::RepeatCodePointSet:
+            details = std::format("{} {} {}", program.codePointMatchers[instruction.operand].members().describe(), describeCount(program, instruction.countIndex, variables), describeMode(instruction.mode));
+            break;
         case Opcode::RepeatLiteral:
             details = std::format("{} {} {}", quoteForDisplay(program.literals[instruction.operand]), describeCount(program, instruction.countIndex, variables), describeMode(instruction.mode));
             break;
@@ -238,9 +247,16 @@ std::string disassemble(const Program& program, const VariableTable& variables, 
                 details += std::format("{}`{}`", offset == 0 ? "" : ", ", constraints.at(program.activations[instruction.operand + offset]).description);
             }
             break;
-        case Opcode::SubMatchBegin:
-            details = std::format("{} continue -> {:04}", describeSubMatch(instruction.mode), instruction.target);
+        case Opcode::SubMatchBegin: {
+            const auto kind = static_cast<SubMatchKind>(instruction.mode);
+            if (kind == SubMatchKind::PositiveLookBehind || kind == SubMatchKind::NegativeLookBehind) {
+                const LookBehindSpecification& lookBehind = program.lookBehinds[instruction.operand];
+                details = std::format("{} back {}..{} continue -> {:04}", describeSubMatch(instruction.mode), lookBehind.minimumLength, lookBehind.maximumLength, instruction.target);
+            } else {
+                details = std::format("{} continue -> {:04}", describeSubMatch(instruction.mode), instruction.target);
+            }
             break;
+        }
         case Opcode::SubMatchSucceed:
         case Opcode::Accept:
             break;

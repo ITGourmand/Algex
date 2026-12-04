@@ -20,6 +20,15 @@ private:
         CompileError error;
     };
 
+    struct LiteralFacts {
+        bool exact = false;
+        bool ignoresCase = false;
+        std::string text = {};
+        std::string prefix = {};
+        std::string suffix = {};
+        std::string required = {};
+    };
+
     struct FirstBytes {
         ByteSet bytes;
         bool nullable = true;
@@ -64,22 +73,30 @@ private:
     void emitByteSet(const ByteSet& set, NodeIndex source);
     void emitAlternation(NodeIndex index);
     void emitRepetition(NodeIndex index);
+    void assignFollowingBytes(NodeIndex index, FirstBytes following);
+    [[nodiscard]] bool continuationCannotStartWithin(NodeIndex repetition, const ByteSet& runStartBytes) const;
+    [[nodiscard]] std::int16_t onlyFollowingByte(NodeIndex repetition, bool runOfCodePoints) const;
     void emitLoop(NodeIndex owner, NodeIndex body, std::uint32_t countIndex, RepetitionMode mode);
-    void emitSubMatch(NodeIndex owner, SubMatchKind kind, NodeIndex body, std::uint32_t lookBehindWidth);
+    void emitSubMatch(NodeIndex owner, SubMatchKind kind, NodeIndex body, std::uint32_t lookBehindIndex);
     void emitActivations(NodeIndex index);
     std::uint32_t emit(Instruction instruction, NodeIndex source);
     std::uint32_t here() const;
     std::uint32_t internByteSet(const ByteSet& set);
+    std::uint32_t internCodePointMatcher(const CodePointSet& set);
     std::uint32_t internLiteral(std::string literal);
     void assignMemoSlots();
 
     [[nodiscard]] std::optional<NodeIndex> optionalRepetitionWrapping(NodeIndex body) const;
     [[nodiscard]] std::optional<ByteSet> singleByteSetOf(NodeIndex index) const;
+    [[nodiscard]] const CodePointSet* singleCodePointSetOf(NodeIndex index) const;
     [[nodiscard]] std::optional<RepeatableLiteral> repeatableLiteralOf(NodeIndex index) const;
     [[nodiscard]] bool isNullable(NodeIndex index) const;
     [[nodiscard]] std::size_t minimumLengthOf(NodeIndex index) const;
     [[nodiscard]] std::optional<std::size_t> maximumLengthOf(NodeIndex index) const;
     [[nodiscard]] FirstBytes firstBytesOf(NodeIndex index) const;
+    [[nodiscard]] LiteralFacts literalFactsOf(NodeIndex index) const;
+    [[nodiscard]] static LiteralFacts foldedFacts(LiteralFacts facts);
+    [[nodiscard]] std::optional<InnerLiteral> innerLiteralOf(const std::vector<NodeIndex>& elements) const;
     void flattenLeadingElements(NodeIndex index, std::vector<NodeIndex>& elements) const;
     void analyze();
     [[nodiscard]] bool containsChoice(NodeIndex index) const;
@@ -104,6 +121,7 @@ private:
     std::vector<std::uint32_t> groupStartPcs;
     std::vector<std::uint32_t> subroutineCallPcs;
     std::vector<std::size_t> subroutineMinimumLengths;
+    std::vector<std::optional<FirstBytes>> followingBytes;
 };
 
 }

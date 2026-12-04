@@ -2,8 +2,10 @@
 
 #include "Algex/Base.hpp"
 
+#include <array>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -30,9 +32,36 @@ struct VariableValue {
     [[nodiscard]] std::string describe() const;
 };
 
+class CaptureSlots {
+public:
+    explicit CaptureSlots(std::span<const std::size_t> slots);
+    CaptureSlots(const CaptureSlots& other);
+    CaptureSlots(CaptureSlots&& other) noexcept;
+    CaptureSlots& operator=(const CaptureSlots& other);
+    CaptureSlots& operator=(CaptureSlots&& other) noexcept;
+    ~CaptureSlots() { releaseHeapSlots(); }
+
+    [[nodiscard]] std::size_t operator[](std::size_t index) const { return storedSlots()[index]; }
+    [[nodiscard]] std::size_t size() const { return slotCount; }
+
+private:
+    static constexpr std::size_t inlineCapacity = 2;
+
+    [[nodiscard]] bool storedInline() const { return slotCount <= inlineCapacity; }
+    [[nodiscard]] const std::size_t* storedSlots() const { return storedInline() ? inlineSlots.data() : heapSlots; }
+    void releaseHeapSlots() noexcept;
+    void adopt(CaptureSlots& other) noexcept;
+
+    std::size_t slotCount = 0;
+    union {
+        std::array<std::size_t, inlineCapacity> inlineSlots;
+        std::size_t* heapSlots;
+    };
+};
+
 class Match {
 public:
-    Match(std::string_view subject, std::vector<std::size_t> captureSlots, std::vector<VariableValue> variables, std::shared_ptr<const CompiledPattern> pattern);
+    Match(std::string_view subject, std::span<const std::size_t> captureSlots, std::vector<VariableValue> variables, std::shared_ptr<const CompiledPattern> pattern);
 
     [[nodiscard]] std::size_t start() const { return captureSlots[0]; }
     [[nodiscard]] std::size_t end() const { return captureSlots[1]; }
@@ -52,7 +81,7 @@ public:
 
 private:
     std::string_view subject;
-    std::vector<std::size_t> captureSlots;
+    CaptureSlots captureSlots;
     std::vector<VariableValue> variableValues;
     std::shared_ptr<const CompiledPattern> pattern;
 };

@@ -3,6 +3,7 @@
 #include "Algex/ExpressionTypeChecker.hpp"
 
 #include <algorithm>
+#include <ranges>
 #include <format>
 #include <limits>
 
@@ -11,6 +12,7 @@ namespace Algex {
 namespace {
 
 constexpr std::size_t saturatedLength = std::numeric_limits<std::size_t>::max();
+constexpr std::uint8_t minimumInnerLiteralRarity = 30;
 
 bool isBlank(std::string_view text)
 {
@@ -46,10 +48,14 @@ std::string lowercased(std::string text)
     return text;
 }
 
+bool isRunRepetition(Opcode opcode)
+{
+    return opcode == Opcode::RepeatByteSet || opcode == Opcode::RepeatCodePointSet || opcode == Opcode::RepeatLiteral;
+}
+
 bool isMemoPoint(Opcode opcode)
 {
-    return opcode == Opcode::SplitPreferNext || opcode == Opcode::SplitPreferTarget || opcode == Opcode::RepeatByteSet || opcode == Opcode::RepeatLiteral
-        || opcode == Opcode::LoopCheck;
+    return opcode == Opcode::SplitPreferNext || opcode == Opcode::SplitPreferTarget || isRunRepetition(opcode) || opcode == Opcode::LoopCheck;
 }
 
 bool alwaysRunsBodyAtLeastOnce(const RepetitionSyntax& repetition)
@@ -69,6 +75,16 @@ const Nfa* CompiledPattern::reverseNfa() const
 {
     std::call_once(automataBuilt, [this] { buildAutomata(); });
     return reverseAutomaton ? &*reverseAutomaton : nullptr;
+}
+
+const Nfa* CompiledPattern::innerPrefixNfa() const
+{
+    std::call_once(innerPrefixAutomatonBuilt, [this] {
+        if (analysis.innerLiteral) {
+            innerPrefixAutomaton = buildSequenceNfa(*this, analysis.innerLiteral->prefixElements, NfaDirection::Reverse);
+        }
+    });
+    return innerPrefixAutomaton ? &*innerPrefixAutomaton : nullptr;
 }
 
 void CompiledPattern::buildAutomata() const
@@ -127,6 +143,8 @@ std::expected<void, CompileError> ProgramCompiler::run()
         buildConstraints();
         output.constraints.buildDependencyIndex(output.variables.size());
         computeSubroutineMinimumLengths();
+        followingBytes.assign(syntax.nodes.size(), std::nullopt);
+        assignFollowingBytes(syntax.root, calledGroups[0] != 0 ? FirstBytes{ByteSet::everyByte(), true} : FirstBytes{ByteSet{}, true});
         emitNode(syntax.root);
         emit(Instruction{.opcode = Opcode::Accept}, syntax.root);
         resolveSubroutineTargets();
@@ -356,6 +374,8 @@ std::optional<ByteSet> ProgramCompiler::consumableBytesOf(NodeIndex index) const
     }
     case PatternNodeKind::ByteClass:
         return node.byteSet;
+    case PatternNodeKind::CodePointClass:
+        return node.codePoints.encodedBytes();
     case PatternNodeKind::Sequence:
     case PatternNodeKind::Alternation:
     case PatternNodeKind::Group:
@@ -637,7 +657,7 @@ void ProgramCompiler::registerConstraint(NodeIndex owner, Constraint constraint,
 
 CompiledExpression ProgramCompiler::compileExpression(const ExpressionTree& tree, ExpressionNodeIndex root)
 {
-    auto compiled = CompiledExpression::compile(tree, root, output.variables);
+    auto compiled = CompiledExpression::compile(tree, root, output.variables, syntax.textInCodePoints);
     if (!compiled) {
         throw CompileFailure{compiled.error()};
     }
@@ -708,6 +728,9 @@ void ProgramCompiler::emitNode(NodeIndex index)
     case PatternNodeKind::ByteClass:
         emitByteSet(node.byteSet, index);
         return;
+    case PatternNodeKind::CodePointClass:
+        emit(Instruction{.opcode = Opcode::MatchCodePointSet, .operand = internCodePointMatcher(node.codePoints)}, index);
+        return;
     case PatternNodeKind::Sequence:
         for (NodeIndex child : node.children) {
             emitNode(child);
@@ -731,15 +754,18 @@ void ProgramCompiler::emitNode(NodeIndex index)
     case PatternNodeKind::LookAround: {
         const LookAroundKind kind = node.lookAround;
         const bool isLookBehind = kind == LookAroundKind::PositiveLookBehind || kind == LookAroundKind::NegativeLookBehind;
-        std::uint32_t width = 0;
+        std::uint32_t lookBehindIndex = 0;
         if (isLookBehind) {
-            const std::optional<std::size_t> maximum = maximumLengthOf(node.children[0]);
-            if (!maximum || *maximum != minimumLengthOf(node.children[0]) || *maximum > std::numeric_limits<std::uint32_t>::max()) {
-                fail(ErrorSource::Pattern, node.sourceStart, "a lookbehind (?<= or (?<! must have a fixed length");
+            const NodeIndex body = node.children[0];
+            const std::optional<std::size_t> maximum = maximumLengthOf(body);
+            if (!maximum) {
+                fail(ErrorSource::Pattern, node.sourceStart, "a lookbehind (?<= or (?<! needs a bounded length: no *, + or {n,} inside");
             }
-            width = static_cast<std::uint32_t>(*maximum);
+            const FirstBytes first = firstBytesOf(body);
+            program.lookBehinds.push_back(LookBehindSpecification{minimumLengthOf(body), *maximum, first.nullable ? std::nullopt : std::optional<ByteSet>(first.bytes)});
+            lookBehindIndex = static_cast<std::uint32_t>(program.lookBehinds.size() - 1);
         }
-        emitSubMatch(index, static_cast<SubMatchKind>(kind), node.children[0], width);
+        emitSubMatch(index, static_cast<SubMatchKind>(kind), node.children[0], lookBehindIndex);
         return;
     }
     case PatternNodeKind::AtomicGroup:
@@ -872,7 +898,13 @@ void ProgramCompiler::emitRepetition(NodeIndex index)
     const NodeIndex body = node.children[0];
     const auto modeFlag = static_cast<std::uint8_t>(mode);
     if (const auto set = singleByteSetOf(body)) {
-        emit(Instruction{.opcode = Opcode::RepeatByteSet, .mode = modeFlag, .operand = internByteSet(*set), .countIndex = countIndex}, index);
+        const auto runMode = static_cast<std::uint8_t>(continuationCannotStartWithin(index, *set) ? RepetitionMode::Possessive : mode);
+        emit(Instruction{.opcode = Opcode::RepeatByteSet, .mode = runMode, .followingByte = onlyFollowingByte(index, false), .operand = internByteSet(*set), .countIndex = countIndex}, index);
+        return;
+    }
+    if (const CodePointSet* codePoints = singleCodePointSetOf(body)) {
+        const auto runMode = static_cast<std::uint8_t>(continuationCannotStartWithin(index, codePoints->leadBytes()) ? RepetitionMode::Possessive : mode);
+        emit(Instruction{.opcode = Opcode::RepeatCodePointSet, .mode = runMode, .followingByte = onlyFollowingByte(index, true), .operand = internCodePointMatcher(*codePoints), .countIndex = countIndex}, index);
         return;
     }
     if (auto literal = repeatableLiteralOf(body)) {
@@ -894,6 +926,69 @@ void ProgramCompiler::emitRepetition(NodeIndex index)
         return;
     }
     emitLoop(index, body, countIndex, mode);
+}
+
+void ProgramCompiler::assignFollowingBytes(NodeIndex index, FirstBytes following)
+{
+    followingBytes[index] = following;
+    const PatternNode& node = syntax.node(index);
+    const FirstBytes unknown{ByteSet::everyByte(), true};
+    switch (node.kind) {
+    case PatternNodeKind::Sequence: {
+        FirstBytes after = following;
+        for (std::size_t child = node.children.size(); child-- > 0;) {
+            assignFollowingBytes(node.children[child], after);
+            const FirstBytes childFirst = firstBytesOf(node.children[child]);
+            if (childFirst.nullable) {
+                after.bytes.addAll(childFirst.bytes);
+            } else {
+                after = childFirst;
+            }
+        }
+        return;
+    }
+    case PatternNodeKind::Alternation:
+        for (const NodeIndex child : node.children) {
+            assignFollowingBytes(child, following);
+        }
+        return;
+    case PatternNodeKind::Group:
+        assignFollowingBytes(node.children[0], node.captureGroup != 0 && calledGroups[node.captureGroup] != 0 ? unknown : following);
+        return;
+    case PatternNodeKind::AtomicGroup:
+        assignFollowingBytes(node.children[0], following);
+        return;
+    case PatternNodeKind::Repetition: {
+        FirstBytes afterIteration = following;
+        afterIteration.bytes.addAll(firstBytesOf(node.children[0]).bytes);
+        assignFollowingBytes(node.children[0], afterIteration);
+        return;
+    }
+    case PatternNodeKind::LookAround:
+        assignFollowingBytes(node.children[0], unknown);
+        return;
+    default:
+        return;
+    }
+}
+
+std::int16_t ProgramCompiler::onlyFollowingByte(NodeIndex repetition, bool runOfCodePoints) const
+{
+    const std::optional<FirstBytes>& following = followingBytes[repetition];
+    if (!following || following->nullable) {
+        return -1;
+    }
+    const std::optional<unsigned char> only = following->bytes.onlyByte();
+    if (!only || (runOfCodePoints && isUtf8ContinuationByte(*only))) {
+        return -1;
+    }
+    return *only;
+}
+
+bool ProgramCompiler::continuationCannotStartWithin(NodeIndex repetition, const ByteSet& runStartBytes) const
+{
+    const std::optional<FirstBytes>& following = followingBytes[repetition];
+    return following && !following->nullable && !following->bytes.intersects(runStartBytes);
 }
 
 void ProgramCompiler::emitLoop(NodeIndex owner, NodeIndex body, std::uint32_t countIndex, RepetitionMode mode)
@@ -963,9 +1058,9 @@ void ProgramCompiler::emitLoop(NodeIndex owner, NodeIndex body, std::uint32_t co
     emit(Instruction{.opcode = Opcode::LoopExit, .operand = loop, .countIndex = countIndex}, owner);
 }
 
-void ProgramCompiler::emitSubMatch(NodeIndex owner, SubMatchKind kind, NodeIndex body, std::uint32_t lookBehindWidth)
+void ProgramCompiler::emitSubMatch(NodeIndex owner, SubMatchKind kind, NodeIndex body, std::uint32_t lookBehindIndex)
 {
-    const std::uint32_t begin = emit(Instruction{.opcode = Opcode::SubMatchBegin, .mode = static_cast<std::uint8_t>(kind), .countIndex = lookBehindWidth}, owner);
+    const std::uint32_t begin = emit(Instruction{.opcode = Opcode::SubMatchBegin, .mode = static_cast<std::uint8_t>(kind), .operand = lookBehindIndex}, owner);
     ++memoUnsafeDepth;
     emitNode(body);
     emit(Instruction{.opcode = Opcode::SubMatchSucceed}, owner);
@@ -1018,6 +1113,16 @@ std::uint32_t ProgramCompiler::internByteSet(const ByteSet& set)
     return static_cast<std::uint32_t>(program.byteSets.size() - 1);
 }
 
+std::uint32_t ProgramCompiler::internCodePointMatcher(const CodePointSet& set)
+{
+    const auto existing = std::ranges::find(program.codePointMatchers, set, &CodePointMatcher::members);
+    if (existing != program.codePointMatchers.end()) {
+        return static_cast<std::uint32_t>(existing - program.codePointMatchers.begin());
+    }
+    program.codePointMatchers.emplace_back(set);
+    return static_cast<std::uint32_t>(program.codePointMatchers.size() - 1);
+}
+
 std::uint32_t ProgramCompiler::internLiteral(std::string literal)
 {
     const auto existing = std::ranges::find(program.literals, literal);
@@ -1040,7 +1145,7 @@ void ProgramCompiler::assignMemoSlots()
         if (!isMemoPoint(opcode) || instructionIsMemoUnsafe[pc] != 0) {
             continue;
         }
-        const bool tracksContinuations = opcode == Opcode::RepeatByteSet || opcode == Opcode::RepeatLiteral;
+        const bool tracksContinuations = isRunRepetition(opcode);
         std::uint32_t& slotCount = program.memoContextOfInstruction[pc] == 0 ? program.memoSlotCount : program.contextualMemoSlotCount;
         program.memoSlots[pc] = slotCount;
         slotCount += tracksContinuations ? 2 : 1;
@@ -1090,6 +1195,18 @@ std::optional<ByteSet> ProgramCompiler::singleByteSetOf(NodeIndex index) const
     }
 }
 
+const CodePointSet* ProgramCompiler::singleCodePointSetOf(NodeIndex index) const
+{
+    const PatternNode& node = syntax.node(index);
+    if (node.kind == PatternNodeKind::CodePointClass) {
+        return &node.codePoints;
+    }
+    if (node.kind == PatternNodeKind::Group && node.captureGroup == 0) {
+        return singleCodePointSetOf(node.children[0]);
+    }
+    return nullptr;
+}
+
 std::optional<ProgramCompiler::RepeatableLiteral> ProgramCompiler::repeatableLiteralOf(NodeIndex index) const
 {
     const PatternNode& node = syntax.node(index);
@@ -1124,6 +1241,8 @@ std::size_t ProgramCompiler::minimumLengthOf(NodeIndex index) const
         return node.literalBytes.size();
     case PatternNodeKind::ByteClass:
         return 1;
+    case PatternNodeKind::CodePointClass:
+        return node.codePoints.shortestEncoding();
     case PatternNodeKind::Sequence: {
         std::size_t total = 0;
         for (NodeIndex child : node.children) {
@@ -1160,6 +1279,8 @@ std::optional<std::size_t> ProgramCompiler::maximumLengthOf(NodeIndex index) con
         return node.literalBytes.size();
     case PatternNodeKind::ByteClass:
         return 1;
+    case PatternNodeKind::CodePointClass:
+        return node.codePoints.longestEncoding();
     case PatternNodeKind::Sequence: {
         std::optional<std::size_t> total = 0;
         for (NodeIndex child : node.children) {
@@ -1212,6 +1333,8 @@ ProgramCompiler::FirstBytes ProgramCompiler::firstBytesOf(NodeIndex index) const
     }
     case PatternNodeKind::ByteClass:
         return FirstBytes{node.byteSet, false};
+    case PatternNodeKind::CodePointClass:
+        return FirstBytes{node.codePoints.leadBytes(), false};
     case PatternNodeKind::Sequence: {
         FirstBytes accumulated{ByteSet{}, true};
         for (NodeIndex child : node.children) {
@@ -1245,6 +1368,13 @@ ProgramCompiler::FirstBytes ProgramCompiler::firstBytesOf(NodeIndex index) const
     case PatternNodeKind::ExpressionReference:
     case PatternNodeKind::SubroutineCall:
         return FirstBytes{ByteSet::everyByte(), true};
+    case PatternNodeKind::LookAround:
+        if (node.lookAround == LookAroundKind::PositiveLookAhead) {
+            if (const FirstBytes ahead = firstBytesOf(node.children[0]); !ahead.nullable) {
+                return ahead;
+            }
+        }
+        return FirstBytes{ByteSet{}, true};
     default:
         return FirstBytes{ByteSet{}, true};
     }
@@ -1314,10 +1444,199 @@ void ProgramCompiler::analyze()
     }
     if (cursor < leading.size()) {
         const PatternNode& firstElement = syntax.node(leading[cursor]);
-        if (firstElement.kind == PatternNodeKind::Literal && !firstElement.caseInsensitive) {
-            analysis.requiredPrefix = firstElement.literalBytes;
+        if (firstElement.kind == PatternNodeKind::Literal) {
+            analysis.requiredPrefix = LiteralScanner(firstElement.literalBytes, firstElement.caseInsensitive);
         }
     }
+    const LiteralFacts facts = literalFactsOf(syntax.root);
+    if (facts.required.size() > analysis.requiredPrefix.size()) {
+        analysis.requiredLiteral = LiteralScanner(facts.required, facts.ignoresCase);
+    }
+    if (analysis.requiredPrefix.isEmpty() && !analysis.anchoredAtTextStart) {
+        analysis.innerLiteral = innerLiteralOf(leading);
+    }
+}
+
+std::optional<InnerLiteral> ProgramCompiler::innerLiteralOf(const std::vector<NodeIndex>& elements) const
+{
+    std::optional<InnerLiteral> best;
+    ByteSet prefixBytes;
+    for (std::size_t index = 0; index < elements.size(); ++index) {
+        const PatternNode& element = syntax.node(elements[index]);
+        if (index > 0 && element.kind == PatternNodeKind::Literal) {
+            LiteralScanner literal(element.literalBytes, element.caseInsensitive);
+            const bool rareEnough = literal.rarity() >= minimumInnerLiteralRarity;
+            if (rareEnough && !prefixBytes.intersects(literal.firstBytes()) && (!best || literal.rarity() > best->literal.rarity())) {
+                std::size_t prefixMinimumLength = 0;
+                for (std::size_t prefix = 0; prefix < index; ++prefix) {
+                    prefixMinimumLength = saturatingAdd(prefixMinimumLength, minimumLengthOf(elements[prefix]));
+                }
+                best = InnerLiteral{std::move(literal), std::vector<NodeIndex>(elements.begin(), elements.begin() + static_cast<std::ptrdiff_t>(index)), prefixMinimumLength};
+            }
+        }
+        const std::optional<ByteSet> consumed = consumableBytesOf(elements[index]);
+        if (!consumed || element.kind == PatternNodeKind::LookAround) {
+            break;
+        }
+        prefixBytes.addAll(*consumed);
+    }
+    return best;
+}
+
+namespace {
+
+constexpr std::size_t longestTrackedLiteral = 64;
+
+std::string firstBytesOfText(std::string_view text)
+{
+    return std::string(text.substr(0, longestTrackedLiteral));
+}
+
+std::string lastBytesOfText(std::string_view text)
+{
+    return std::string(text.substr(text.size() > longestTrackedLiteral ? text.size() - longestTrackedLiteral : 0));
+}
+
+std::string rarestOf(std::initializer_list<std::string_view> candidates, bool ignoresCase)
+{
+    std::string_view best;
+    std::uint8_t bestRarity = 0;
+    for (const std::string_view candidate : candidates) {
+        if (candidate.empty()) {
+            continue;
+        }
+        const std::uint8_t rarity = LiteralScanner(std::string(candidate), ignoresCase).rarity();
+        if (best.empty() || rarity > bestRarity || (rarity == bestRarity && candidate.size() > best.size())) {
+            best = candidate;
+            bestRarity = rarity;
+        }
+    }
+    return firstBytesOfText(best);
+}
+
+}
+
+ProgramCompiler::LiteralFacts ProgramCompiler::foldedFacts(LiteralFacts facts)
+{
+    if (!facts.ignoresCase) {
+        facts.ignoresCase = true;
+        for (std::string* text : {&facts.text, &facts.prefix, &facts.suffix, &facts.required}) {
+            *text = lowercased(std::move(*text));
+        }
+    }
+    return facts;
+}
+
+ProgramCompiler::LiteralFacts ProgramCompiler::literalFactsOf(NodeIndex index) const
+{
+    const PatternNode& node = syntax.node(index);
+    const auto exactly = [](std::string text, bool ignoresCase = false) {
+        LiteralFacts facts{.exact = true, .ignoresCase = ignoresCase, .text = text, .prefix = text, .suffix = text, .required = text};
+        if (text.size() > longestTrackedLiteral) {
+            facts = LiteralFacts{.ignoresCase = ignoresCase, .prefix = firstBytesOfText(text), .suffix = lastBytesOfText(text), .required = firstBytesOfText(text)};
+        }
+        return facts;
+    };
+    switch (node.kind) {
+    case PatternNodeKind::Empty:
+    case PatternNodeKind::Anchor:
+    case PatternNodeKind::Condition:
+        return exactly({});
+    case PatternNodeKind::LookAround:
+        if (node.lookAround == LookAroundKind::PositiveLookAhead) {
+            const LiteralFacts inner = literalFactsOf(node.children[0]);
+            return LiteralFacts{.ignoresCase = inner.ignoresCase, .required = inner.required};
+        }
+        return exactly({});
+    case PatternNodeKind::Literal:
+        return node.caseInsensitive ? exactly(lowercased(node.literalBytes), true) : exactly(node.literalBytes);
+    case PatternNodeKind::ByteClass:
+        if (const auto only = node.byteSet.onlyByte()) {
+            return exactly(std::string(1, static_cast<char>(*only)));
+        }
+        return {};
+    case PatternNodeKind::CodePointClass:
+        if (const auto only = node.codePoints.onlyCodePoint()) {
+            return exactly(encodeUtf8(*only));
+        }
+        return {};
+    case PatternNodeKind::Group:
+    case PatternNodeKind::AtomicGroup:
+        return literalFactsOf(node.children[0]);
+    case PatternNodeKind::Sequence: {
+        LiteralFacts combined = exactly({});
+        for (const NodeIndex child : node.children) {
+            LiteralFacts next = literalFactsOf(child);
+            if (combined.ignoresCase != next.ignoresCase) {
+                combined = foldedFacts(std::move(combined));
+                next = foldedFacts(std::move(next));
+            }
+            const bool ignoresCase = combined.ignoresCase;
+            if (combined.exact && next.exact) {
+                combined = exactly(combined.text + next.text, ignoresCase);
+                continue;
+            }
+            LiteralFacts joined{.ignoresCase = ignoresCase};
+            joined.prefix = combined.exact ? firstBytesOfText(combined.text + next.prefix) : combined.prefix;
+            joined.suffix = next.exact ? lastBytesOfText(combined.suffix + next.text) : next.suffix;
+            joined.required = rarestOf({combined.required, next.required, combined.suffix + next.prefix, joined.prefix, joined.suffix}, ignoresCase);
+            combined = std::move(joined);
+        }
+        return combined;
+    }
+    case PatternNodeKind::Alternation: {
+        std::vector<LiteralFacts> branches;
+        bool anyIgnoresCase = false;
+        for (const NodeIndex child : node.children) {
+            branches.push_back(literalFactsOf(child));
+            anyIgnoresCase = anyIgnoresCase || branches.back().ignoresCase;
+        }
+        if (anyIgnoresCase) {
+            for (LiteralFacts& branch : branches) {
+                branch = foldedFacts(std::move(branch));
+            }
+        }
+        if (std::ranges::all_of(branches, [&](const LiteralFacts& branch) { return branch.exact && branch.text == branches.front().text; })) {
+            return branches.front();
+        }
+        LiteralFacts common{.ignoresCase = anyIgnoresCase, .prefix = branches.front().prefix, .suffix = branches.front().suffix};
+        for (const LiteralFacts& branch : branches) {
+            common.prefix.resize(static_cast<std::size_t>(std::ranges::mismatch(common.prefix, branch.prefix).in1 - common.prefix.begin()));
+            const auto suffixMismatch = std::ranges::mismatch(common.suffix | std::views::reverse, branch.suffix | std::views::reverse).in1;
+            common.suffix.erase(0, common.suffix.size() - static_cast<std::size_t>(suffixMismatch - (common.suffix | std::views::reverse).begin()));
+        }
+        common.required = rarestOf({common.prefix, common.suffix}, anyIgnoresCase);
+        return common;
+    }
+    case PatternNodeKind::Repetition: {
+        const RepetitionSyntax& repetition = node.repetition;
+        if (repetition.minimum.kind != RepetitionBound::Kind::Constant || repetition.minimum.constant < 1) {
+            return {};
+        }
+        const LiteralFacts body = literalFactsOf(node.children[0]);
+        const auto minimum = static_cast<std::size_t>(std::min<Integer>(repetition.minimum.constant, longestTrackedLiteral + 1));
+        if (body.exact) {
+            std::string repeated;
+            for (std::size_t copy = 0; copy < minimum && repeated.size() <= longestTrackedLiteral; ++copy) {
+                repeated += body.text;
+            }
+            const bool fixedCount = repetition.maximum.kind == RepetitionBound::Kind::Constant && repetition.maximum.constant == repetition.minimum.constant;
+            if (fixedCount && repetition.minimum.constant <= static_cast<Integer>(longestTrackedLiteral)) {
+                return exactly(repeated, body.ignoresCase);
+            }
+            return LiteralFacts{.ignoresCase = body.ignoresCase, .prefix = firstBytesOfText(repeated), .suffix = lastBytesOfText(repeated), .required = firstBytesOfText(repeated)};
+        }
+        return LiteralFacts{.ignoresCase = body.ignoresCase,
+            .prefix = body.prefix,
+            .suffix = body.suffix,
+            .required = rarestOf({body.required, minimum >= 2 ? body.suffix + body.prefix : std::string()}, body.ignoresCase)};
+    }
+    case PatternNodeKind::BackReference:
+    case PatternNodeKind::ExpressionReference:
+    case PatternNodeKind::SubroutineCall:
+        return {};
+    }
+    return {};
 }
 
 void ProgramCompiler::fail(ErrorSource source, std::size_t position, std::string message) const

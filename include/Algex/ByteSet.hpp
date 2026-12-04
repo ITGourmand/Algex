@@ -47,6 +47,8 @@ private:
 };
 
 std::string describeByte(unsigned char byte);
+std::string displayText(std::string_view bytes);
+std::string describeCharacterAt(std::string_view text, std::size_t position);
 std::string quoteForDisplay(std::string_view bytes);
 
 }

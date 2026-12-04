@@ -41,7 +41,7 @@ jobs:
     name: Tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/linux-toolchain
       - run: make -j"$(nproc)" TARGET_OS=linux test CC=g++-14
       - run: make -j"$(nproc)" TARGET_OS=linux test CC=g++-14 SANITIZE=1
@@ -54,7 +54,7 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       prerelease: ${{ steps.resolve.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Resolve the tag (tag push) or bump VERSION and tag (manual run)
@@ -107,7 +107,7 @@ jobs:
     needs: version
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.version.outputs.tag }}
       - uses: ./.github/actions/linux-toolchain
@@ -126,7 +126,7 @@ jobs:
         run: |
           archive=$(.github/scripts/package.sh linux "$TAG")
           tar -tzf "$archive"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-linux
           path: dist/algex-*.tar.gz
@@ -141,10 +141,10 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.version.outputs.tag }}
-      - uses: msys2/setup-msys2@v2
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
           update: true
@@ -165,7 +165,7 @@ jobs:
         run: |
           archive=$(.github/scripts/package.sh windows "$TAG")
           unzip -l "$archive"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-windows
           path: dist/algex-*.zip
@@ -178,13 +178,13 @@ jobs:
     needs: version
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.version.outputs.tag }}
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - uses: mymindstorm/setup-emsdk@v14
+      - uses: mymindstorm/setup-emsdk@6ab9eb1bda2574c4ddb79809fc9247783eaf9021 # v14
         with:
           version: latest
       - run: make -j"$(nproc)" web-test
@@ -196,7 +196,7 @@ jobs:
           unzip -l "$archive"
           cp .build/web/bin/algex-playground.html "dist/algex-$TAG-playground.html"
           npm pack .build/web/bin --pack-destination dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-web
           path: |
@@ -219,61 +219,160 @@ jobs:
           - { name: Linux x86-64, runner: ubuntu-24.04, slug: linux-x86_64 }
           - { name: Linux ARM64, runner: ubuntu-24.04-arm, slug: linux-aarch64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.version.outputs.tag }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
       - run: python -m pip install "cibuildwheel>=3.1,<4"
-      - run: python -m cibuildwheel --output-dir dist export/PYTHON
-      - uses: actions/upload-artifact@v4
+      - run: python -m cibuildwheel --output-dir dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-python-${{ matrix.slug }}
           path: dist/*.whl
           if-no-files-found: error
 
-  # The same on macOS (Apple Clang) and Windows (clang-cl, static C++ runtime). The release does not wait for them to
-  # succeed: their wheels are published only when cibuildwheel has built and tested them.
+  # The same on macOS (Apple Clang, ARM64 and Intel) and Windows (clang-cl, static C++ runtime, x86-64 and ARM64).
+  # The release is published without them if they fail, but the run turns red and the notes name what is missing.
   build-python-other-systems:
     name: Python wheels (${{ matrix.name }})
     needs: version
     runs-on: ${{ matrix.runner }}
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: macOS ARM64, runner: macos-15, slug: macos-arm64 }
+          - { name: macOS x86-64, runner: macos-15-intel, slug: macos-x86_64 }
           - { name: Windows x86-64, runner: windows-2022, slug: windows-x86_64 }
+          - { name: Windows ARM64, runner: windows-11-arm, slug: windows-arm64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.version.outputs.tag }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
       - run: python -m pip install "cibuildwheel>=3.1,<4"
-      - run: python -m cibuildwheel --output-dir dist export/PYTHON
-      - uses: actions/upload-artifact@v4
+      - run: python -m cibuildwheel --output-dir dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-python-${{ matrix.slug }}
           path: dist/*.whl
           if-no-files-found: error
 
-  publish:
-    name: Publish the release
-    needs: [version, build-linux, build-windows, build-web, build-python, build-python-other-systems]
-    if: >-
-      !cancelled() && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' &&
-      needs.build-web.result == 'success' && needs.build-python.result == 'success'
+  # Pyodide (PEP 783): the module compiled to WebAssembly for Python in the browser, tested under Node by cibuildwheel.
+  build-python-pyodide:
+    name: Python wheel (Pyodide)
+    needs: version
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install "cibuildwheel>=3.1,<5"
+      - run: python -m cibuildwheel --platform pyodide --output-dir dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-python-pyodide
+          path: dist/*.whl
+          if-no-files-found: error
+
+  # The source distribution: the C++ sources with the module, for pip install where no wheel exists. Built, then
+  # installed from source in a fresh environment and tested.
+  build-python-sdist:
+    name: Python source distribution
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: ./.github/actions/linux-toolchain
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: Build the source distribution
+        run: |
+          python -m pip install build
+          python -m build --sdist --outdir dist
+          tar -tzf dist/algex-*.tar.gz
+      - name: Install it from source, then test it
+        run: |
+          python -m venv "$RUNNER_TEMP/sdist"
+          CXX=g++-14 "$RUNNER_TEMP/sdist/bin/python" -m pip install dist/algex-*.tar.gz pytest
+          tar -xzf dist/algex-*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP" && "$RUNNER_TEMP/sdist/bin/python" -m pytest -q "$RUNNER_TEMP"/algex-*/export/PYTHON/tests
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-python-sdist
+          path: dist/algex-*.tar.gz
+          if-no-files-found: error
+
+  # The algex command for Linux ARM64 (static) and macOS ARM64 (Apple Clang, macOS 14 and later), built and tested on
+  # those systems. As above: published without them if they fail, with a red run and a note.
+  build-other-systems:
+    name: ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux ARM64 (static), runner: ubuntu-24.04-arm, os: linux, compiler: g++-14, slug: linux-arm64 }
+          - { name: macOS ARM64, runner: macos-15, os: macos, compiler: clang++, slug: macos-arm64 }
+    env:
+      TARGET: ${{ matrix.os }}
+      COMPILER: ${{ matrix.compiler }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - if: matrix.os == 'linux'
+        uses: ./.github/actions/linux-toolchain
+      - name: Build, then run the tests
+        run: |
+          make -j"$(getconf _NPROCESSORS_ONLN)" TARGET_OS="$TARGET" CC="$COMPILER" all tests
+          make TARGET_OS="$TARGET" CC="$COMPILER" test
+      - name: The binary works, and is static on Linux
+        run: |
+          binary=.build/$TARGET/bin/algex
+          file "$binary"
+          if [ "$TARGET" = linux ] && ldd "$binary" > /dev/null 2>&1; then
+            echo "::error::algex is dynamically linked"
+            exit 1
+          fi
+          if [ "$TARGET" = macos ]; then otool -L "$binary"; fi
+          "$binary" 'a{n}b{n}c{n}' --explain aaabbbccc
+      - name: Package
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          archive=$(.github/scripts/package.sh "$TARGET" "$TAG")
+          tar -tzf "$archive"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-cli-${{ matrix.slug }}
+          path: dist/algex-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: [version, build-linux, build-windows, build-web, build-python, build-python-other-systems, build-python-pyodide, build-python-sdist, build-other-systems]
+    if: >-
+      !cancelled() && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' &&
+      needs.build-web.result == 'success' && needs.build-python.result == 'success' && needs.build-python-sdist.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.version.outputs.tag }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: dist-*
           merge-multiple: true
@@ -289,9 +388,23 @@ jobs:
           PUBLISH_PYPI: ${{ vars.PUBLISH_PYPI }}
           PUBLISH_NPM: ${{ vars.PUBLISH_NPM }}
           DEPLOY_PLAYGROUND: ${{ vars.DEPLOY_PLAYGROUND }}
+          MACOS_WINDOWS_WHEELS: ${{ needs.build-python-other-systems.result }}
+          PYODIDE_WHEEL: ${{ needs.build-python-pyodide.result }}
+          ARM64_MACOS_COMMANDS: ${{ needs.build-other-systems.result }}
         run: |
+          missing=""
+          [ "$MACOS_WINDOWS_WHEELS" = success ] || missing="$missing, some macOS or Windows wheels"
+          [ "$PYODIDE_WHEEL" = success ] || missing="$missing, the Pyodide wheel"
+          [ "$ARM64_MACOS_COMMANDS" = success ] || missing="$missing, the Linux ARM64 or macOS command line"
+          if [ -n "$missing" ]; then
+            echo "::warning::published without${missing#,} (their builds failed)"
+          fi
           {
             python3 .github/scripts/release-downloads.py "$TAG" "$GITHUB_REPOSITORY" dist
+            if [ -n "$missing" ]; then
+              echo
+              echo "> Not attached to this release, their builds failed:${missing#,}. Every other file was built and tested."
+            fi
             echo
             .github/scripts/release-notes.sh "$TAG"
             echo
@@ -305,7 +418,7 @@ jobs:
           NOTES
           } > notes.md
           cat notes.md
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           name: Algex ${{ needs.version.outputs.tag }}
@@ -329,12 +442,12 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: dist-python-*
           merge-multiple: true
           path: dist
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           skip-existing: true
 
@@ -351,12 +464,12 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - run: npm install --global npm@latest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist-web
           path: dist
@@ -372,7 +485,7 @@ jobs:
           fi
 
   deploy-playground:
-    name: Playground on GitHub Pages
+    name: Playground and documentation on GitHub Pages
     needs: [version, publish]
     if: >-
       !cancelled() && needs.publish.result == 'success' && needs.version.outputs.prerelease != 'true' &&

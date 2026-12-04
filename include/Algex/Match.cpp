@@ -33,9 +33,64 @@ std::string VariableValue::describe() const
     return std::format("{} = {}", name, describeValue());
 }
 
-Match::Match(std::string_view subject, std::vector<std::size_t> captureSlots, std::vector<VariableValue> variables, std::shared_ptr<const CompiledPattern> pattern)
+CaptureSlots::CaptureSlots(std::span<const std::size_t> slots)
+    : slotCount(slots.size())
+{
+    std::size_t* destination = inlineSlots.data();
+    if (!storedInline()) {
+        heapSlots = new std::size_t[slots.size()];
+        destination = heapSlots;
+    }
+    std::ranges::copy(slots, destination);
+}
+
+CaptureSlots::CaptureSlots(const CaptureSlots& other)
+    : CaptureSlots(std::span<const std::size_t>(other.storedSlots(), other.slotCount))
+{
+}
+
+CaptureSlots::CaptureSlots(CaptureSlots&& other) noexcept
+{
+    adopt(other);
+}
+
+CaptureSlots& CaptureSlots::operator=(const CaptureSlots& other)
+{
+    if (this != &other) {
+        *this = CaptureSlots(other);
+    }
+    return *this;
+}
+
+CaptureSlots& CaptureSlots::operator=(CaptureSlots&& other) noexcept
+{
+    if (this != &other) {
+        releaseHeapSlots();
+        adopt(other);
+    }
+    return *this;
+}
+
+void CaptureSlots::releaseHeapSlots() noexcept
+{
+    if (!storedInline()) {
+        delete[] heapSlots;
+    }
+}
+
+void CaptureSlots::adopt(CaptureSlots& other) noexcept
+{
+    slotCount = std::exchange(other.slotCount, 0);
+    if (storedInline()) {
+        std::copy_n(other.inlineSlots.data(), slotCount, inlineSlots.data());
+    } else {
+        heapSlots = other.heapSlots;
+    }
+}
+
+Match::Match(std::string_view subject, std::span<const std::size_t> captureSlots, std::vector<VariableValue> variables, std::shared_ptr<const CompiledPattern> pattern)
     : subject(subject)
-    , captureSlots(std::move(captureSlots))
+    , captureSlots(captureSlots)
     , variableValues(std::move(variables))
     , pattern(std::move(pattern))
 {

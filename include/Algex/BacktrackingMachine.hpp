@@ -5,6 +5,7 @@
 #include "Algex/LazyDfa.hpp"
 #include "Algex/VariableBindings.hpp"
 
+#include <array>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -70,13 +71,20 @@ struct FailureReport {
     std::vector<FailureRecord> records;
 };
 
+enum class SearchContinuation : unsigned char {
+    Fresh,
+    StartsEnumeration,
+    ContinuesEnumeration,
+};
+
 class BacktrackingMachine {
 public:
-    void load(std::shared_ptr<const CompiledPattern> compiledPattern, MatchLimits matchLimits);
+    void load(const std::shared_ptr<const CompiledPattern>& compiledPattern, MatchLimits matchLimits);
     void setFailureRecording(bool enabled) { recordingFailures = enabled; }
+    void useAttemptsOnly(bool enabled) { attemptsOnly = enabled; }
 
     [[nodiscard]] bool matchWhole(std::string_view text, bool needsCaptures = true);
-    [[nodiscard]] bool searchFrom(std::string_view text, std::size_t from, bool needsCaptures = true, bool continuesPreviousSearch = false);
+    [[nodiscard]] bool searchFrom(std::string_view text, std::size_t from, bool needsCaptures = true, SearchContinuation continuation = SearchContinuation::Fresh);
 
     [[nodiscard]] std::size_t matchStart() const { return captures[0]; }
     [[nodiscard]] std::size_t matchEnd() const { return captures[1]; }
@@ -123,6 +131,8 @@ private:
         ProgramCounter pc = 0;
         ProgramCounter subMatchBeginPc = 0;
         std::size_t position = 0;
+        std::size_t cursor = 0;
+        std::size_t limitCursor = 0;
         std::size_t registerMark = 0;
         std::size_t bindingMark = 0;
         Integer nextCount = 0;
@@ -131,6 +141,18 @@ private:
 
     struct KnownRun {
         std::size_t start = 0;
+        std::size_t end = 0;
+    };
+
+    struct KnownCodePointRun {
+        std::size_t start = 0;
+        std::size_t end = 0;
+        std::size_t probe = 0;
+        std::size_t codePointsFromProbe = 0;
+    };
+
+    struct CodePointRun {
+        Integer count = 0;
         std::size_t end = 0;
     };
 
@@ -143,19 +165,33 @@ private:
     void beginCall(std::string_view text);
     bool attempt(std::size_t start);
     template <bool RecordFailures> bool run(std::size_t start);
-    template <bool RecordFailures> StepOutcome step(ProgramCounter& pc, std::size_t& position);
+    template <bool RecordFailures> [[gnu::always_inline]] StepOutcome step(ProgramCounter& pc, std::size_t& position);
     template <bool RecordFailures> bool backtrack(ProgramCounter& pc, std::size_t& position);
     template <bool RecordFailures> bool advanceRepetition(ProgramCounter& pc, std::size_t& position);
+    template <bool RecordFailures> bool takeOnlyRepetitionCount(const Instruction& instruction, const ChoicePoint& only, ProgramCounter& pc, std::size_t& position);
+    [[nodiscard]] bool jumpToFollowingByte(ChoicePoint& choice, const Instruction& instruction) const;
 
     [[nodiscard]] std::optional<std::size_t> nextCandidateStart(std::size_t from) const;
-    [[nodiscard]] std::optional<std::size_t> nextMarkedStart(std::size_t from) const;
+    [[nodiscard]] bool lacksRequiredLiteral(std::string_view text, std::size_t from) const;
+    void resetScanCursors();
+    [[nodiscard]] static std::optional<std::size_t> nextMarkedStart(const std::vector<std::uint64_t>& starts, std::size_t base, std::size_t from, std::size_t last);
     [[nodiscard]] bool dfaPreferred();
     [[nodiscard]] bool vmWorkIsExcessive(std::size_t bytesCovered) const;
-    [[nodiscard]] std::optional<bool> searchWithDfa(std::string_view text, std::size_t from, bool needsCaptures, bool continuesPreviousSearch);
+    [[nodiscard]] bool searchByAttempts(std::string_view text, std::size_t from, std::size_t lastStart, bool needsCaptures, bool mayEscalate, bool& concluded);
+    [[nodiscard]] std::optional<bool> searchWithForwardPrefilter(std::string_view text, std::size_t from, bool needsCaptures, std::size_t& resumeFrom);
+    [[nodiscard]] std::optional<bool> searchWithMarkedStarts(std::string_view text, std::size_t from, bool needsCaptures);
+    [[nodiscard]] std::optional<bool> searchAroundInnerLiteral(std::string_view text, std::size_t from, std::size_t& resumeFrom);
+    [[nodiscard]] bool attemptMarkedStarts(std::size_t from);
     LazyDfa& wholeMatchDfa();
     LazyDfa& searchDfa();
     LazyDfa& matchStartsDfa();
     [[nodiscard]] std::size_t measureRun(const Instruction& instruction, std::size_t position, Integer limit);
+    [[nodiscard]] CodePointRun measureCodePointRun(std::uint32_t matcherIndex, std::size_t position, Integer limit);
+    [[nodiscard]] std::size_t advanceCodePoints(std::size_t position, Integer count) const;
+    [[nodiscard]] std::size_t previousCodePointStart(std::size_t position) const;
+    [[nodiscard]] bool wordCodePointStartsAt(std::size_t position) const;
+    [[nodiscard]] bool wordCodePointEndsAt(std::size_t position) const;
+    [[nodiscard]] bool startLookBehindAt(ProgramCounter pc, const Instruction& instruction, std::size_t& position);
     [[nodiscard]] bool anchorHolds(AnchorKind anchor, std::size_t position) const;
     [[nodiscard]] bool matchBackReference(const Instruction& instruction, std::size_t& position) const;
     template <bool RecordFailures> bool bindCapture(const Instruction& instruction, std::size_t position, ProgramCounter pc);
@@ -206,6 +242,8 @@ private:
     ContextualMemo contextualMemo;
     std::vector<std::uint64_t> contextualKey;
     std::vector<KnownRun> knownRuns;
+    std::vector<std::array<bool, 256>> byteSetMembership;
+    std::vector<KnownCodePointRun> knownCodePointRuns;
     static constexpr std::size_t noSkipList = std::numeric_limits<std::size_t>::max();
     std::vector<std::size_t> skipListIndexOf;
     std::size_t skipListCount = 0;
@@ -213,14 +251,28 @@ private:
     bool skipListsActive = false;
     std::vector<std::uint32_t> descendingSkipLinks;
     bool recordingFailures = false;
+    bool attemptsOnly = false;
     FailureReport report;
     std::optional<LazyDfa> anchoredForwardDfa;
     std::optional<LazyDfa> unanchoredForwardDfa;
     std::optional<LazyDfa> unanchoredReverseDfa;
+    std::optional<LazyDfa> innerPrefixReverseDfa;
+    std::vector<unsigned char> fewFirstBytes;
+    mutable std::array<std::size_t, 3> nextFewFirstByte{};
+    mutable LiteralCursor requiredPrefixCursor;
+    mutable LiteralCursor requiredLiteralCursor;
+    LiteralCursor innerLiteralCursor;
     std::vector<std::uint64_t> matchStarts;
+    std::vector<std::uint64_t> windowStarts;
     std::size_t matchStartsFrom = 0;
     bool matchStartsValid = false;
     bool preferDfa = false;
+    bool broadCandidates = false;
+    std::size_t searchOrigin = 0;
+    const char* enumeratedText = nullptr;
+    std::size_t enumeratedSize = 0;
+    std::uint64_t enumerationWork = 0;
+    std::uint64_t enumerationBytes = 0;
 };
 
 }
