@@ -11,8 +11,15 @@ set(CMAKE_CXX_EXTENSIONS ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
-find_package(Python 3.9 REQUIRED COMPONENTS Interpreter Development.Module OPTIONAL_COMPONENTS Development.SABIModule)
+find_package(Python 3.9 REQUIRED COMPONENTS Interpreter Development.Module ${SKBUILD_SABI_COMPONENT})
 find_package(nanobind CONFIG REQUIRED)
+
+# nanobind calls fprintf(stderr) without <cstdio>; Python.h omits it under the stable ABI, libc++ from C++23 on.
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    add_compile_options(/FIcstdio)
+else()
+    add_compile_options("SHELL:-include cstdio")
+endif()
 
 set(ALGEX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 file(GLOB ALGEX_LIBRARY_SOURCES CONFIGURE_DEPENDS "${ALGEX_ROOT}/include/Algex/*.cpp")
