@@ -491,6 +491,15 @@ inline BacktrackingMachine::StepOutcome BacktrackingMachine::step(ProgramCounter
             return StepOutcome::Continue;
         }
         return StepOutcome::Fail;
+    case Opcode::PopList:
+        if (bindings.pop(instruction.target)) {
+            ++pc;
+            return StepOutcome::Continue;
+        }
+        if constexpr (RecordFailures) {
+            recordFailure(FailureRecord{.kind = FailureKind::EmptyListPopped, .position = position, .pc = pc, .variable = instruction.target});
+        }
+        return StepOutcome::Fail;
     case Opcode::CallSubroutine:
         return enterSubroutine<RecordFailures>(instruction, pc, position) ? StepOutcome::Continue : StepOutcome::Fail;
     case Opcode::ReturnIfCalled:

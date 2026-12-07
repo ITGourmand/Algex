@@ -60,6 +60,13 @@ test('variables are typed', () => {
     assert.ok(algex.compile(String.raw`\((?:[^()]|(?R))*\)`).testWhole('(a(b)(c(d)))'));
 });
 
+test('lists are stacks', () => {
+    const brackets = algex.compile(String.raw`(?:(?<o[]>[(\[{])|(?<c[]>[)\]}])(?{ contains("()[]{}", o + c) })(?<-o>)|[^()\[\]{}])*`, { where: 'count(o) == 0' });
+    assert.deepEqual({ ...brackets.matchWhole('([]{x})').variables }, { o: [], c: [']', '}', ')'] });
+    assert.equal(brackets.matchWhole('([)]'), null);
+    assert.match(algex.compile(String.raw`(?:(?<o[]>\()|(?<-o>\))|x)*`).explain('x)').report, /the list o is empty, nothing to pop/);
+});
+
 test('groups that did not participate are undefined', () => {
     const match = algex.compile('(a)|(b)').matchWhole('a');
     assert.equal(match.length, 3);

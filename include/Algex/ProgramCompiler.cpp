@@ -167,6 +167,7 @@ void ProgramCompiler::collectReachableNodes(NodeIndex index, bool mandatory)
     case PatternNodeKind::Sequence:
     case PatternNodeKind::Group:
     case PatternNodeKind::AtomicGroup:
+    case PatternNodeKind::ListPop:
         for (NodeIndex child : node.children) {
             collectReachableNodes(child, mandatory);
         }
@@ -248,7 +249,27 @@ void ProgramCompiler::declareVariables()
         fail(ErrorSource::Pattern, 0, "too many variables: 64 at most");
     }
     requireDeclaredVariables();
+    requirePoppedLists();
     usesVariables = usesVariables || output.variables.size() > 0;
+}
+
+void ProgramCompiler::requirePoppedLists()
+{
+    for (const auto& [index, mandatory] : reachableNodes) {
+        const PatternNode& node = syntax.node(index);
+        if (node.kind != PatternNodeKind::ListPop) {
+            continue;
+        }
+        const std::string& name = node.referencedGroupName;
+        const auto variable = output.variables.find(name);
+        if (variable && output.variables.isList(*variable)) {
+            continue;
+        }
+        const bool namesSingleValue = variable.has_value() || std::ranges::find(syntax.captureGroupNames, name) != syntax.captureGroupNames.end();
+        fail(ErrorSource::Pattern, node.sourceStart,
+            namesSingleValue ? std::format("(?<-{0}>...) pops a list, but `{0}` holds a single value: write (?<{0}[]>...) or a{{{0}[]}} to collect it", name)
+                             : std::format("(?<-{0}>...) pops the list `{0}`, which nothing collects: write (?<{0}[]>...) or a{{{0}[]}}", name));
+    }
 }
 
 std::vector<std::string> ProgramCompiler::collectListNames() const
@@ -380,6 +401,7 @@ std::optional<ByteSet> ProgramCompiler::consumableBytesOf(NodeIndex index) const
     case PatternNodeKind::Alternation:
     case PatternNodeKind::Group:
     case PatternNodeKind::AtomicGroup:
+    case PatternNodeKind::ListPop:
     case PatternNodeKind::Repetition: {
         ByteSet united;
         for (NodeIndex child : node.children) {
@@ -780,6 +802,10 @@ void ProgramCompiler::emitNode(NodeIndex index)
     case PatternNodeKind::SubroutineCall:
         emitSubroutineCall(index);
         return;
+    case PatternNodeKind::ListPop:
+        emitNode(node.children[0]);
+        emit(Instruction{.opcode = Opcode::PopList, .target = *output.variables.find(node.referencedGroupName)}, index);
+        return;
     }
 }
 
@@ -956,6 +982,7 @@ void ProgramCompiler::assignFollowingBytes(NodeIndex index, FirstBytes following
         assignFollowingBytes(node.children[0], node.captureGroup != 0 && calledGroups[node.captureGroup] != 0 ? unknown : following);
         return;
     case PatternNodeKind::AtomicGroup:
+    case PatternNodeKind::ListPop:
         assignFollowingBytes(node.children[0], following);
         return;
     case PatternNodeKind::Repetition: {
@@ -1259,6 +1286,7 @@ std::size_t ProgramCompiler::minimumLengthOf(NodeIndex index) const
     }
     case PatternNodeKind::Group:
     case PatternNodeKind::AtomicGroup:
+    case PatternNodeKind::ListPop:
         return minimumLengthOf(node.children[0]);
     case PatternNodeKind::Repetition: {
         const CountSpecification& count = program.counts[*output.annotations[index].countIndex];
@@ -1301,6 +1329,7 @@ std::optional<std::size_t> ProgramCompiler::maximumLengthOf(NodeIndex index) con
     }
     case PatternNodeKind::Group:
     case PatternNodeKind::AtomicGroup:
+    case PatternNodeKind::ListPop:
         return maximumLengthOf(node.children[0]);
     case PatternNodeKind::Repetition: {
         const CountSpecification& count = program.counts[*output.annotations[index].countIndex];
@@ -1358,6 +1387,7 @@ ProgramCompiler::FirstBytes ProgramCompiler::firstBytesOf(NodeIndex index) const
     }
     case PatternNodeKind::Group:
     case PatternNodeKind::AtomicGroup:
+    case PatternNodeKind::ListPop:
         return firstBytesOf(node.children[0]);
     case PatternNodeKind::Repetition: {
         FirstBytes bodyFirst = firstBytesOf(node.children[0]);
@@ -1562,6 +1592,7 @@ ProgramCompiler::LiteralFacts ProgramCompiler::literalFactsOf(NodeIndex index) c
         return {};
     case PatternNodeKind::Group:
     case PatternNodeKind::AtomicGroup:
+    case PatternNodeKind::ListPop:
         return literalFactsOf(node.children[0]);
     case PatternNodeKind::Sequence: {
         LiteralFacts combined = exactly({});

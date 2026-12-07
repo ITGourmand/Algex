@@ -40,6 +40,8 @@ void VariableBindings::reset()
     for (std::vector<std::string_view>& list : textLists) {
         list.clear();
     }
+    poppedIntegers.clear();
+    poppedTexts.clear();
     boundMask = 0;
     std::ranges::copy(initialActiveFlags, activeFlags.begin());
     trail.clear();
@@ -83,6 +85,27 @@ void VariableBindings::appendText(VariableIndex list, std::string_view text)
 {
     textLists[list].push_back(text);
     trail.push_back(UndoRecord{UndoKind::Append, list});
+}
+
+bool VariableBindings::pop(VariableIndex list)
+{
+    if ((textVariables & maskOf(list)) != 0) {
+        std::vector<std::string_view>& texts = textLists[list];
+        if (texts.empty()) {
+            return false;
+        }
+        poppedTexts.push_back(texts.back());
+        texts.pop_back();
+    } else {
+        std::vector<Integer>& integers = integerLists[list];
+        if (integers.empty()) {
+            return false;
+        }
+        poppedIntegers.push_back(integers.back());
+        integers.pop_back();
+    }
+    trail.push_back(UndoRecord{UndoKind::Pop, list});
+    return true;
 }
 
 bool VariableBindings::activate(ConstraintIndex constraint)
@@ -133,6 +156,15 @@ void VariableBindings::undoTo(std::size_t mark)
                 textLists[record.index].pop_back();
             } else {
                 integerLists[record.index].pop_back();
+            }
+            break;
+        case UndoKind::Pop:
+            if ((textVariables & maskOf(record.index)) != 0) {
+                textLists[record.index].push_back(poppedTexts.back());
+                poppedTexts.pop_back();
+            } else {
+                integerLists[record.index].push_back(poppedIntegers.back());
+                poppedIntegers.pop_back();
             }
             break;
         }

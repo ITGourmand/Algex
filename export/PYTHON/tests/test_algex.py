@@ -62,6 +62,13 @@ def test_variables_are_typed():
     assert algex.compile("a{n}b{m}a{p}", "p == n + m").fullmatch("aabbbaaaaa").variables == {"n": 2, "m": 3, "p": 5}
 
 
+def test_lists_are_stacks():
+    brackets = algex.compile(r"""(?:(?<o[]>[(\[{])|(?<c[]>[)\]}])(?{ contains("()[]{}", o + c) })(?<-o>)|[^()\[\]{}])*""", "count(o) == 0")
+    assert brackets.fullmatch("([]{x})").variables == {"o": [], "c": ["]", "}", ")"]}
+    assert brackets.fullmatch("([)]") is None
+    assert "the list o is empty, nothing to pop" in str(algex.compile(r"(?:(?<o[]>\()|(?<-o>\))|x)*").explain("x)"))
+
+
 def test_groups_that_did_not_participate():
     match = algex.compile("(a)|(b)").fullmatch("a")
     assert match.group(2) is None

@@ -21,6 +21,8 @@ a{n}b{m}a{p}  where  p == n + m    the last block is as long as the first two to
 (?<w>[a-z]+)-\k{reverse(w)}        a word, a dash, then the same word reversed
 (?:(?<n[]>\d+):.{n},)*             a list of netstrings, each with its own length
 \((?:[^()]|(?R))*\)                balanced parentheses (recursion)
+(?:(?<o[]>[(\[{])|(?<c[]>[)\]}])(?{ contains("()[]{}", o + c) })(?<-o>)|[^()\[\]{}])*
+                                   with count(o) == 0: (), [] and {} nested correctly, with a stack
 ```
 
 On top of matching, Algex **explains failures**, **generates examples** and **counter-examples**, and ships an

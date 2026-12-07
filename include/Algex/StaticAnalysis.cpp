@@ -655,6 +655,7 @@ private:
         switch (node.kind) {
         case PatternNodeKind::Sequence:
         case PatternNodeKind::AtomicGroup:
+        case PatternNodeKind::ListPop:
             for (NodeIndex child : node.children) {
                 measured |= measuredOnEveryPath(child);
             }

@@ -21,7 +21,7 @@ condition ─▶ ExpressionParser ─▶ CompiledExpression (stack) + AffineForm
 | `AffineForm` | `Σ aᵢ·xᵢ + b` form of an equality, to solve for the last unknown |
 | `PatternSyntax` | parser of the pattern (regex + extensions), error messages with positions |
 | `VariableTable`, `ConstraintCatalog` | count, captured and hidden variables, constraints and their dependency index |
-| `VariableBindings` | integer and text values, constraint activation, propagation, undo journal |
+| `VariableBindings` | integer and text values, list appends and pops, constraint activation, propagation, undo journal |
 | `ProgramCompiler` | bytecode generation, analyses (lengths, first bytes, prefix, required literal), safe rewrites |
 | `Program` | instruction set, disassembler |
 | `BacktrackingMachine` | iterative execution (no C++ recursion), choice points, call frames, memoization, choice between engine and automaton |
@@ -95,9 +95,11 @@ The optimizations that matter:
     `node tests/tools/GenerateEcmaScriptCorpus.mjs > tests/data/EcmaScriptCorpus.tsv`; the environment variable
     `ALGEX_ECMASCRIPT_CORPUS` points the test at another corpus;
   - random algebraic patterns compared with an independent **brute force**.
-- `tests/RobustnessTests.cpp`: random syntax never crashes, and `explain` always agrees with `matchesWhole`.
+- `tests/RobustnessTests.cpp`: random syntax never crashes, and `explain` always agrees with `matchesWhole`, also on
+  random push and pop patterns.
 - `tests/CaptureTests.cpp`: captured numbers and texts, `\k{…}`, deductions, typing errors, generation.
-- `tests/ListAndRecursionTests.cpp`: lists `[]`, aggregates, recursion, capture restoration, left recursion, depth.
+- `tests/ListAndRecursionTests.cpp`: lists `[]`, aggregates, pops `(?<-c>…)`, recursion, capture restoration, left
+  recursion, depth.
 - `tests/StaticAnalysisTests.cpp`: the integer solver, each kind of diagnostic, and ordinary patterns that must stay
   silent. A fuzzer also checked thousands of "no text can match" warnings against the engine (none was false).
 - `tests/tools/differential/CompareWithPcre2.py`: random recursive patterns compared with **PCRE2** (its comments

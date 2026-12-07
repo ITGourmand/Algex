@@ -49,6 +49,7 @@ bool isRepeatable(PatternNodeKind kind)
     case PatternNodeKind::ExpressionReference:
     case PatternNodeKind::SubroutineCall:
     case PatternNodeKind::AtomicGroup:
+    case PatternNodeKind::ListPop:
         return true;
     default:
         return false;
@@ -347,6 +348,18 @@ NodeIndex PatternParser::parseParenthesizedConstruct(std::size_t start)
     if (consume("<=") || consume("<!")) {
         group.kind = PatternNodeKind::LookAround;
         group.lookAround = pattern[position - 1] == '=' ? LookAroundKind::PositiveLookBehind : LookAroundKind::NegativeLookBehind;
+        return parseScopedGroup(start, std::move(group));
+    }
+    if (consume("<-")) {
+        group.kind = PatternNodeKind::ListPop;
+        const std::size_t nameStart = position;
+        group.referencedGroupName = readGroupName();
+        if (!consume(">")) {
+            fail(position, "`>` expected after the name of the list to pop");
+        }
+        if (isAsciiDigit(group.referencedGroupName.front())) {
+            fail(nameStart, "a list name must start with a letter or `_`");
+        }
         return parseScopedGroup(start, std::move(group));
     }
     if (consume("<") || consume("P<")) {

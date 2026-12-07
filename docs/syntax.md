@@ -157,6 +157,7 @@ value each time it is measured or read.**
 | `(?<n[]>\d+)` | each time this group closes, its value (typed as in [section 4](#4-captured-variables-and-k)) is appended to `n` |
 | `c` in an expression | the **last** value of the list (the one of the current iteration) |
 | `c[0]` `c[-1]` `count(c)` `sum(c)` `min(c)` `max(c)` | elements and aggregates |
+| `(?<-c>…)` | matches its body, then **removes** the last value of `c`; on an empty list, the path fails |
 
 ```text
 (?:(?<n[]>\d+):.{n},)*                       netstrings of different lengths: .{n} uses the n just read
@@ -182,6 +183,28 @@ PCRE2: `(?<p>a(?&p)?b)` is aⁿbⁿ, `(?<p>(.)(?&p)\2|.?)` a palindrome, `\((?:[
   `c = [2, 3, 1]`).
 - A call that would re-enter the same group at the same position (left recursion, `(?<p>(?&p)a|b)`) fails instead
   of looping; recursion is limited to 100,000 nested calls.
+
+**Lists as stacks.** Collecting pushes, `c` reads the top, `(?<-c>…)` pops and `count(c) == 0` says the stack is
+empty. The pop comes from the balancing groups of .NET, where every group keeps a stack; in Algex only a list declared
+with `[]` does. Like an append, a pop is undone when the engine backtracks. Brackets of three kinds, nested
+correctly:
+
+```text
+(?:(?<o[]>[(\[{])|(?<c[]>[)\]}])(?{ contains("()[]{}", o + c) })(?<-o>)|[^()\[\]{}])*    where count(o) == 0
+```
+
+An opening bracket is pushed on `o`. A closing one is read into `c`, checked against the top (`o` is always an
+opening bracket, and of the nine pairs only `()`, `[]` and `{}` occur in `"()[]{}"`), then the top is popped by the
+empty `(?<-o>)`. `([]{x})` matches; `([)]` fails at `)`, whose top is `[`; `())(` fails at the second `)`, as the
+stack is empty; `((` fails on `count(o) == 0`, which the `--where` checks at the end — leave it out to accept unclosed
+brackets. `c` is a list too, because a plain variable keeps one value in a loop.
+
+With recursion, a pop at the end of the called group gives **each level its own value**, which a plain variable (shared
+by every level) or a list without pop (whose last value is the one of the last level called) cannot:
+
+```text
+(?<r>(?<n[]>\d+)\[(?:x|(?&r))*\]\k{2*n}(?<-n>))      each block closed by twice its number: 2[x3[x]6]4
+```
 
 ## 6. Deliberate differences with classic regexes
 

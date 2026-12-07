@@ -1,4 +1,6 @@
 PROJECT := Algex
+TMPDIR := $(firstword $(wildcard $(TMPDIR)) /tmp)
+export TMPDIR
 
 ifeq ($(TARGET_OS),)
 

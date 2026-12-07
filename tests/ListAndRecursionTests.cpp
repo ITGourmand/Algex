@@ -251,3 +251,70 @@ ALGEX_TEST(List, EqualitiesWithAListUseItsLastValue)
     expectWhole("(?:a{c[]}b)*(?{ n == c })x{n}", "", "aabxxx", false);
     expectWhole("(?:a{c[]}b)*(?{ n == c + 1 })x{n}", "", "abaabxxx", true);
 }
+
+ALGEX_TEST(Stack, PopRemovesTheLastValueOfAList)
+{
+    constexpr std::string_view brackets = R"((?:(?<o[]>[(\[{])|(?<c[]>[)\]}])(?{ contains("()[]{}", o + c) })(?<-o>)|[^()\[\]{}])*)";
+    expectWhole(brackets, "count(o) == 0", "([]{x})", true);
+    expectWhole(brackets, "count(o) == 0", "f(a[1]{2})", true);
+    expectWhole(brackets, "count(o) == 0", "", true);
+    expectWhole(brackets, "count(o) == 0", "([)]", false);
+    expectWhole(brackets, "count(o) == 0", "((", false);
+    expectWhole(brackets, "count(o) == 0", "())(", false);
+    expectWhole(brackets, "", "((", true);
+    constexpr std::string_view parentheses = R"((?:(?<o[]>\()|(?<-o>\))|x)*)";
+    expectWhole(parentheses, "count(o) == 0", "(x(x))", true);
+    expectWhole(parentheses, "count(o) == 0", "(x))(", false);
+    const auto open = compiled(parentheses)->matchWhole("((x)");
+    expectTrue(open.has_value(), "an open parenthesis stays on the stack");
+    expectList(open->textListVariable("o"), std::vector<std::string>({"("}));
+    const auto counts = compiled("a{c[]}b{c}(?<-c>)a{c[]}")->matchWhole("aabbaaa");
+    expectTrue(counts.has_value(), "a count list can be popped too");
+    expectList(counts->integerListVariable("c"), std::vector<Integer>({3}));
+}
+
+ALGEX_TEST(Stack, PopsGiveEachRecursionLevelItsOwnValue)
+{
+    constexpr std::string_view blocks = R"((?<r>(?<n[]>\d+)\[(?:x|(?&r))*\]\k{2*n}(?<-n>)))";
+    expectWhole(blocks, "", "2[x3[x]6]4", true);
+    expectWhole(blocks, "", "1[2[x]4x3[]6]2", true);
+    expectWhole(blocks, "", "2[x3[x]6]6", false);
+    expectWhole(R"((?<r>(?<n[]>\d+)\[(?:x|(?&r))*\]\k{2*n}))", "", "2[x3[x]6]6", true);
+}
+
+ALGEX_TEST(Stack, PopsAreUndoneOnBacktracking)
+{
+    expectWhole(R"((?<o[]>a)(?:(?<-o>b)c|b(?{ count(o) == 1 })d))", "", "abd", true);
+    expectWhole(R"((?<o[]>[ab]){2}(?:(?<-o>)x|(?{ o == "b" })y))", "", "aby", true);
+    expectWhole(R"((?<o[]>[ab]){2}(?:(?<-o>)x|(?{ o == "b" })y))", "", "aay", false);
+    expectWhole(R"((?:(?<o[]>a)|(?<-o>b))*)", "count(o) == 0", "aabbab", true);
+    expectWhole(R"((?:(?<o[]>a)|(?<-o>b))*)", "count(o) == 0", "abba", false);
+}
+
+ALGEX_TEST(Stack, EmptyPopsAreExplained)
+{
+    const std::string explanation = explanationOf(R"((?:(?<o[]>\()|(?<-o>\))|x)*)", "", "(x))(");
+    expectTrue(explanation.contains("`(?<-o>\\))`: the list o is empty, nothing to pop"), explanation);
+}
+
+ALGEX_TEST(Stack, PopErrorsAreExplicit)
+{
+    expectTrue(compileErrorOf("(?<-o>a)").contains("which nothing collects"), "a list that nothing fills");
+    expectTrue(compileErrorOf("(?<o>a)(?<-o>a)").contains("holds a single value"), "a plain group");
+    expectTrue(compileErrorOf("a{n}(?<-n>)").contains("holds a single value"), "a plain count");
+    expectTrue(compileErrorOf("(?<-1>a)").contains("must start with a letter"), "a number as a list name");
+    expectTrue(compileErrorOf("(?<-o").contains("`>` expected"), "an unclosed pop");
+}
+
+ALGEX_TEST(Stack, ExamplesRespectThePops)
+{
+    const auto parentheses = compiled(R"((?:(?<o[]>\()|(?<-o>\))|x)*)", "count(o) == 0");
+    const std::vector<std::string> examples = parentheses->generateExamples(GenerationOptions{.count = 8, .maximumLength = 10});
+    expectTrue(examples.size() >= 6, std::format("{} examples", examples.size()));
+    for (const std::string& example : examples) {
+        expectTrue(parentheses->matchesWhole(example), std::format("{} is balanced", example));
+    }
+    for (const std::string& counterExample : parentheses->generateCounterExamples(GenerationOptions{.count = 4, .maximumLength = 6})) {
+        expectTrue(!parentheses->matchesWhole(counterExample), std::format("{} is not balanced", counterExample));
+    }
+}

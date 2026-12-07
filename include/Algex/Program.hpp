@@ -24,6 +24,7 @@ enum class Opcode : unsigned char {
     SaveCapture,
     BindCapture,
     AppendCapture,
+    PopList,
     CallSubroutine,
     ReturnIfCalled,
     BackReference,

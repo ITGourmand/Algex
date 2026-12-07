@@ -111,6 +111,14 @@ void ExampleGenerator::expand(const Continuation* step)
         bindings.undoTo(mark);
         return;
     }
+    case StepKind::PopList: {
+        const std::size_t mark = bindings.mark();
+        if (bindings.pop(*pattern->variables.find(syntax.node(step->node).referencedGroupName))) {
+            expand(step->next);
+        }
+        bindings.undoTo(mark);
+        return;
+    }
     case StepKind::RepeatIteration: {
         if (step->remainingIterations == 0) {
             expand(step->next);
@@ -204,6 +212,12 @@ void ExampleGenerator::expandNode(NodeIndex index, const Continuation* next)
     case PatternNodeKind::Repetition:
         expandRepetition(index, next);
         return;
+    case PatternNodeKind::ListPop: {
+        const Continuation pop{StepKind::PopList, index, 0, 0, next};
+        const Continuation body{StepKind::Node, node.children[0], 0, 0, &pop};
+        expand(&body);
+        return;
+    }
     }
 }
 

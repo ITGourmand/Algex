@@ -32,6 +32,7 @@ private:
         CloseCapture,
         RepeatIteration,
         AppendCount,
+        PopList,
         ReturnFromCall,
     };
 

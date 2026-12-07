@@ -39,6 +39,7 @@ enum class FailureKind : unsigned char {
     CountUnavailable,
     RecursionWithoutProgress,
     RecursionTooDeep,
+    EmptyListPopped,
 };
 
 struct VariableSnapshot {

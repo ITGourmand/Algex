@@ -135,3 +135,58 @@ ALGEX_TEST(Robustness, ExplanationAgreesWithMatching)
     }
     expectTrue(checked > 10'000, std::format("enough checks ({})", checked));
 }
+
+namespace {
+
+std::string randomStackNode(RandomSource& random, int depth)
+{
+    constexpr std::array<std::string_view, 6> leaves{"(?<-s>[ab])", "(?<-s>)", "(?{ s == \"a\" })", "(?{ count(s) <= 2 })", "c", "[ab]"};
+    constexpr std::array<std::string_view, 5> counts{"*", "?", "{0,2}", "+?", "{2}"};
+    switch (random.below(depth > 0 ? 5 : 1)) {
+    case 0:
+        return std::string(leaves[random.below(leaves.size())]);
+    case 1:
+        return "(?:" + randomStackNode(random, depth - 1) + "|" + randomStackNode(random, depth - 1) + ")";
+    case 2:
+        return "(?:" + randomStackNode(random, depth - 1) + ")" + std::string(counts[random.below(counts.size())]);
+    case 3:
+        return "(?<-s>" + randomStackNode(random, depth - 1) + ")";
+    default:
+        return randomStackNode(random, depth - 1) + randomStackNode(random, depth - 1);
+    }
+}
+
+}
+
+ALGEX_TEST(Robustness, StackPatternsAgreeEverywhere)
+{
+    RandomSource random(13);
+    const MatchLimits limits{.maximumBacktracks = 200'000};
+    std::size_t checked = 0;
+    for (int attempt = 0; attempt < 1500; ++attempt) {
+        const std::string patternText = "(?:(?<s[]>[ab])|" + randomStackNode(random, 3) + ")*" + randomStackNode(random, 3);
+        const std::string_view condition = random.below(2) == 0 ? std::string_view("count(s) == 0") : std::string_view();
+        const auto pattern = Pattern::compile(patternText, condition);
+        if (!pattern) {
+            TestFramework::reportFailure(std::format("/{}/ does not compile: {}", patternText, pattern.error().message()), std::source_location::current());
+            continue;
+        }
+        for (int subjectIndex = 0; subjectIndex < 6; ++subjectIndex) {
+            const std::string subject = randomSubject(random, 8);
+            try {
+                const bool matchesWhole = pattern->matchesWhole(subject, limits);
+                ++checked;
+                if (matchesWhole != pattern->explain(subject, limits).matched()) {
+                    TestFramework::reportFailure(std::format("/{}/ where `{}` on {}: explain disagrees", patternText, condition, quoteForDisplay(subject)), std::source_location::current());
+                }
+            } catch (const MatchBudgetExceeded&) {
+            }
+        }
+        if (attempt % 10 == 0) {
+            for (const std::string& example : pattern->generateExamples({.count = 3, .maximumLength = 8, .maximumSteps = 50'000})) {
+                expectTrue(pattern->matchesWhole(example), std::format("example {} of /{}/ where `{}` must match", quoteForDisplay(example), patternText, condition));
+            }
+        }
+    }
+    expectTrue(checked > 5'000, std::format("enough checks ({})", checked));
+}

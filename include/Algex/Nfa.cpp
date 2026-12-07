@@ -146,6 +146,7 @@ private:
             }
             return buildNode(node.children[0], next);
         case PatternNodeKind::AtomicGroup:
+        case PatternNodeKind::ListPop:
             relax();
             return buildNode(node.children[0], next);
         case PatternNodeKind::Repetition:

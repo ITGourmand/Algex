@@ -80,6 +80,13 @@ const presets = [
         mode: 'matches',
     },
     {
+        name: 'Brackets of three kinds, with a stack',
+        pattern: String.raw`(?:(?<o[]>[(\[{])|(?<c[]>[)\]}])(?{ contains("()[]{}", o + c) })(?<-o>)|[^()\[\]{}])*`,
+        where: 'count(o) == 0',
+        text: '([]{x})\nf(a[1], {b: 2})\n([)]\n())(\n((',
+        mode: 'lines',
+    },
+    {
         name: 'IPv4 addresses',
         pattern: String.raw`(?<a>\d{1,3})\.(?<b>\d{1,3})\.(?<c>\d{1,3})\.(?<d>\d{1,3})`,
         where: 'max(a, b, c, d) <= 255',

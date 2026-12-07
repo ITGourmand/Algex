@@ -127,6 +127,8 @@ std::string_view nameOf(Opcode opcode)
         return "BindCapture";
     case Opcode::AppendCapture:
         return "AppendCapture";
+    case Opcode::PopList:
+        return "PopList";
     case Opcode::CallSubroutine:
         return "CallSubroutine";
     case Opcode::ReturnIfCalled:
@@ -203,6 +205,9 @@ std::string disassemble(const Program& program, const VariableTable& variables, 
             break;
         case Opcode::AppendCapture:
             details = std::format("group {} -> {}[] ({})", instruction.operand, variables.nameOf(instruction.target), describeConversion(static_cast<CaptureConversion>(instruction.mode)));
+            break;
+        case Opcode::PopList:
+            details = std::format("{}[]", variables.nameOf(instruction.target));
             break;
         case Opcode::CallSubroutine:
             details = std::format("{} -> {:04}", instruction.operand == 0 ? std::string("whole pattern") : std::format("group {}", instruction.operand), instruction.target);

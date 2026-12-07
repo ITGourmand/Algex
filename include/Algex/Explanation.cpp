@@ -108,6 +108,8 @@ private:
             return std::format("{} would enter {} again without consuming anything (left recursion)", fragmentAt(record.pc), describeCalledGroup(instruction.operand));
         case FailureKind::RecursionTooDeep:
             return std::format("{}: recursion deeper than 100000 levels", fragmentAt(record.pc));
+        case FailureKind::EmptyListPopped:
+            return std::format("{}: the list {} is empty, nothing to pop", fragmentAt(record.pc), pattern.variables.nameOf(record.variable));
         }
         return "failure";
     }

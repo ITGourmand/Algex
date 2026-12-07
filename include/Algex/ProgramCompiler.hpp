@@ -45,6 +45,7 @@ private:
     [[nodiscard]] std::vector<std::string> collectListNames() const;
     void declareCaptureVariables(const std::vector<std::string>& referencedNames, const std::vector<std::string>& listNames);
     void requireDeclaredVariables();
+    void requirePoppedLists();
     void checkExpressionTypes();
     [[nodiscard]] CaptureConversion inferConversion(NodeIndex group) const;
     [[nodiscard]] std::optional<ByteSet> consumableBytesOf(NodeIndex index) const;

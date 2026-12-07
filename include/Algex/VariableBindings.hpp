@@ -47,6 +47,7 @@ public:
     [[nodiscard]] bool bindText(VariableIndex variable, std::string_view text);
     void append(VariableIndex list, Integer value);
     void appendText(VariableIndex list, std::string_view text);
+    [[nodiscard]] bool pop(VariableIndex list);
     [[nodiscard]] bool activate(ConstraintIndex constraint);
     [[nodiscard]] std::optional<ConstraintIndex> firstIncompleteActiveConstraint() const;
 
@@ -58,6 +59,7 @@ private:
         Binding,
         Activation,
         Append,
+        Pop,
     };
 
     struct UndoRecord {
@@ -79,6 +81,8 @@ private:
     std::vector<std::string> deducedTexts;
     std::vector<std::vector<Integer>> integerLists;
     std::vector<std::vector<std::string_view>> textLists;
+    std::vector<Integer> poppedIntegers;
+    std::vector<std::string_view> poppedTexts;
     VariableMask naturalVariables = 0;
     VariableMask textVariables = 0;
     std::vector<ConstraintIndex> deducedBy;

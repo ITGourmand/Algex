@@ -31,6 +31,7 @@ enum class PatternNodeKind : unsigned char {
     Condition,
     ExpressionReference,
     SubroutineCall,
+    ListPop,
 };
 
 enum class AnchorKind : unsigned char {
