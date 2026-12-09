@@ -144,16 +144,39 @@ private:
         bool unicode = false;
     };
 
+    struct GroupOpening {
+        PatternNodeKind kind = PatternNodeKind::Group;
+        LookAroundKind lookAround = LookAroundKind::PositiveLookAhead;
+        std::uint32_t captureGroup = 0;
+        bool capturesIntoList = false;
+        std::optional<CaptureConversion> declaredConversion;
+        ActiveFlags flags;
+        std::string referencedGroupName;
+    };
+
+    enum class GroupOpeningOutcome : unsigned char {
+        ScopedGroup,
+        FlagChange,
+        OtherConstruct,
+    };
+
     NodeIndex parseAlternation();
+    [[noreturn, gnu::noinline, gnu::cold]] void failNestedTooDeeply() const;
+    [[noreturn, gnu::noinline, gnu::cold]] void failUnclosedGroup(std::size_t start) const;
     NodeIndex parseSequence();
     std::optional<NodeIndex> parseAtom();
+    [[gnu::noinline]] NodeIndex parseSimpleAtom();
     NodeIndex parseParenthesizedConstruct(std::size_t start);
-    NodeIndex parseScopedGroup(std::size_t start, PatternNode group);
+    [[gnu::noinline]] GroupOpeningOutcome readGroupOpening(std::size_t start, GroupOpening& opening);
+    [[gnu::noinline]] GroupOpeningOutcome readFlagConstruct(std::size_t start, GroupOpening& opening);
+    [[gnu::noinline]] NodeIndex parseUnscopedParenthesizedConstruct(std::size_t start);
+    [[gnu::noinline]] NodeIndex addGroupNode(GroupOpening& opening, NodeIndex inner, std::size_t start);
+    [[gnu::noinline]] NodeIndex addCompositeNode(PatternNodeKind kind, std::vector<NodeIndex> children, std::size_t start);
+    [[gnu::noinline]] void appendSequenceElement(std::vector<NodeIndex>& elements, NodeIndex element);
     NodeIndex parseConditionConstruct(std::size_t start);
     NodeIndex parseExpressionReference(std::size_t start);
     NodeIndex parseSubroutineCall(std::size_t start);
     ExpressionTree parseEmbeddedExpression(std::string_view closingContext);
-    NodeIndex parseFlagConstruct(std::size_t start);
     NodeIndex parseEscapeAtom(std::size_t start);
     NodeIndex parseBracketClass(std::size_t start);
 
@@ -206,10 +229,11 @@ private:
     [[nodiscard]] bool isAt(char expected) const { return !atEnd() && pattern[position] == expected; }
     [[nodiscard]] char peek(std::size_t offset = 0) const;
     bool consume(std::string_view expected);
-    [[noreturn]] void fail(std::size_t at, std::string message) const;
+    [[noreturn, gnu::noinline, gnu::cold]] void fail(std::size_t at, std::string message) const;
 
     std::string_view pattern;
     std::size_t position = 0;
+    std::size_t groupNesting = 0;
     ActiveFlags flags;
     PatternSyntax syntax;
 };

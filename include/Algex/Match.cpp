@@ -10,14 +10,14 @@ namespace Algex {
 std::string VariableValue::describeValue() const
 {
     if (holdsInteger()) {
-        return std::to_string(integer());
+        return integer().toDecimal();
     }
     if (holdsText()) {
         return quoteForDisplay(text());
     }
     std::string elements;
     if (holdsIntegerList()) {
-        for (const Integer element : integerList()) {
+        for (const BigInteger& element : integerList()) {
             elements += std::format("{}{}", elements.empty() ? "" : ", ", element);
         }
     } else {
@@ -128,7 +128,7 @@ std::optional<std::string_view> Match::group(std::string_view name) const
     return group(static_cast<std::size_t>(found - names.begin()));
 }
 
-std::optional<Integer> Match::variable(std::string_view name) const
+std::optional<BigInteger> Match::variable(std::string_view name) const
 {
     const auto found = std::ranges::find(variableValues, name, &VariableValue::name);
     if (found == variableValues.end() || !found->holdsInteger()) {
@@ -137,7 +137,7 @@ std::optional<Integer> Match::variable(std::string_view name) const
     return found->integer();
 }
 
-const std::vector<Integer>* Match::integerListVariable(std::string_view name) const
+const std::vector<BigInteger>* Match::integerListVariable(std::string_view name) const
 {
     const auto found = std::ranges::find(variableValues, name, &VariableValue::name);
     return found != variableValues.end() && found->holdsIntegerList() ? &found->integerList() : nullptr;

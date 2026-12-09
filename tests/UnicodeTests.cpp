@@ -160,7 +160,7 @@ ALGEX_TEST(Unicode, ErrorsExplanationsAndExamples)
     const auto lookBehind = Pattern::compile("(?<=.+)x", {}, unicodeMode);
     expectTrue(!lookBehind && lookBehind.error().message().contains("bounded length"), "the lookbehind limit is explained");
     const std::string report = compileOrFail("a.{n}", "n == 3").explain("aéé").toText();
-    expectTrue(report.contains("\"aéé\"") && report.contains("the condition `n == 3` is false") && report.contains("n = 2"), report);
+    expectTrue(report.contains("\"aéé\"") && report.contains("needs 3 repetitions") && report.contains("only 2 available") && report.contains("n = 3 (deduced from `n == 3`)"), report);
     expectTrue(!report.contains("\\xC3"), "valid UTF-8 is shown as characters");
     const Pattern accented = compileOrFail("[à-ü]{2}.");
     for (const std::string& example : accented.generateExamples(GenerationOptions{.count = 8})) {

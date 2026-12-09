@@ -61,7 +61,7 @@ CountWindow Program::resolveVariableCountWindow(const CountSpecification& count,
 {
     CountWindow window{count.constantMinimum, count.constantMaximum};
     if (count.countVariable != noVariable && (boundVariables & maskOf(count.countVariable)) != 0) {
-        const Integer value = values.integers[count.countVariable];
+        const Integer value = values.integers[count.countVariable].saturatedInteger();
         window.minimum = std::max(window.minimum, value);
         window.maximum = std::min(window.maximum, value);
         return window;
@@ -86,9 +86,9 @@ CountWindow Program::resolveVariableCountWindow(const CountSpecification& count,
             return;
         }
         if (isMinimum) {
-            window.minimum = std::max(window.minimum, evaluated.value);
+            window.minimum = std::max(window.minimum, evaluated.value.saturatedInteger());
         } else {
-            window.maximum = std::min(window.maximum, evaluated.value);
+            window.maximum = std::min(window.maximum, evaluated.value.saturatedInteger());
         }
     };
     narrow(count.minimumExpression, true);
@@ -98,6 +98,18 @@ CountWindow Program::resolveVariableCountWindow(const CountSpecification& count,
         window.maximum = 0;
     }
     return window;
+}
+
+bool Program::countWindowIsSettled(std::uint32_t countIndex, VariableMask boundVariables) const
+{
+    const CountSpecification& count = counts[countIndex];
+    if (count.countVariable != noVariable) {
+        return (boundVariables & maskOf(count.countVariable)) != 0;
+    }
+    const auto waitsForNoVariable = [&](const std::optional<std::uint32_t>& expressionIndex) {
+        return !expressionIndex || (boundExpressions[*expressionIndex].dependencies() & ~boundVariables) == 0;
+    };
+    return waitsForNoVariable(count.minimumExpression) && waitsForNoVariable(count.maximumExpression);
 }
 
 std::string_view nameOf(Opcode opcode)
@@ -231,6 +243,8 @@ std::string disassemble(const Program& program, const VariableTable& variables, 
             details = std::format("{} {} {}", quoteForDisplay(program.literals[instruction.operand]), describeCount(program, instruction.countIndex, variables), describeMode(instruction.mode));
             break;
         case Opcode::LoopStart:
+            details = std::format("loop {}{}", instruction.operand, instruction.mode != 0 ? " (skips idle iterations)" : "");
+            break;
         case Opcode::LoopIterationBegin:
             details = std::format("loop {}", instruction.operand);
             break;

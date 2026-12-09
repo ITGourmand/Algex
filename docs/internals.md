@@ -16,15 +16,16 @@ condition ─▶ ExpressionParser ─▶ CompiledExpression (stack) + AffineForm
 | `LiteralScanner` | search of a literal from its rarest byte (both cases when the literal ignores case), with a cursor kept across calls |
 | `ExpressionSyntax` | parser of expressions (integers, conditions, texts), function signatures |
 | `ExpressionTypeChecker` | typing of every expression once the kind of each variable is known |
-| `CompiledExpression` | expression compiled to a stack program, short-circuit, checked arithmetic; an integer-only stack when no text is involved |
-| `Arithmetic` | checked operations, division and modulo rounding towards −∞, power, Miller-Rabin |
+| `BigInteger` | exact integer up to 65,536 bits: an `int64_t` while it fits, 32-bit limbs beyond (schoolbook product, Knuth division, Baillie–PSW primality) |
+| `CompiledExpression` | expression compiled to a stack program, short-circuit; run on 64-bit integers first, run again on `BigInteger` when a value or a result leaves 64 bits; an integer-only stack when no text is involved |
+| `Arithmetic` | checked operations, division and modulo rounding towards −∞, power, Miller-Rabin, on 64-bit and big integers |
 | `AffineForm` | `Σ aᵢ·xᵢ + b` form of an equality, to solve for the last unknown |
-| `PatternSyntax` | parser of the pattern (regex + extensions), error messages with positions |
+| `PatternSyntax` | parser of the pattern (regex + extensions), error messages with positions; recursive with small frames, 250 nesting levels at most |
 | `VariableTable`, `ConstraintCatalog` | count, captured and hidden variables, constraints and their dependency index |
 | `VariableBindings` | integer and text values, list appends and pops, constraint activation, propagation, undo journal |
 | `ProgramCompiler` | bytecode generation, analyses (lengths, first bytes, prefix, required literal), safe rewrites |
 | `Program` | instruction set, disassembler |
-| `BacktrackingMachine` | iterative execution (no C++ recursion), choice points, call frames, memoization, choice between engine and automaton |
+| `BacktrackingMachine` | iterative execution (no C++ recursion), choice points, call frames, memoization, choice between engine and automaton; a long numeric capture is converted once per start and updated digit by digit when backtracking shortens it |
 | `ContextualMemo` | failure memo for states inside loops: (instruction, position, loop counters, progress bits) |
 | `Nfa` | Thompson automaton of the pattern, forward and reversed; exact for a pure regex, a relaxed superset otherwise; a code point class becomes a minimal UTF-8 automaton |
 | `LazyDfa` | deterministic automaton built on demand from the NFA (byte classes, bounded cache) |
@@ -39,7 +40,8 @@ The optimizations that matter:
 1. **Propagation of equalities.** `p == n + m` is stored as `n + m − p = 0`. As soon as one unknown is left, its
    value is computed and bound: `a{p}` becomes an exact count, with no trial. Quantifiers with an expression
    (`b{2*n+1}`) use the same mechanism in both directions. An equality `x == expression` that is not affine
-   (`c == a * b`, `b == reverse(a)`) is also a definition of `x`, used once the expression can be computed.
+   (`c == a * b`, `b == reverse(a)`) is also a definition of `x`, used once the expression can be computed. A
+   condition that leaves a single unknown from the start (`n == 3`) is settled before each attempt.
 2. **Compact repetitions.** `x{…}` over a byte or a class (`RepeatByteSet`), over a class of characters
    (`RepeatCodePointSet`) and `(abc){…}` (`RepeatLiteral`) measure the whole run at once and set **a single**
    choice point that enumerates the counts; a run of characters keeps a byte cursor and gives back one whole
@@ -86,6 +88,25 @@ The optimizations that matter:
 9. **No allocation once warm**: `thread_local` machine (with its DFA caches), reused stacks and journals, no undo
    journal while no choice point is pending; a `Match` holds its own span, so only its groups take memory (one
    block of the exact size). The NFAs are built on first use, once per pattern, and shared between threads.
+10. **Idle iterations.** A loop that still owes iterations runs them even when they match nothing, and a count read
+    in the text can owe billions (`(?<n>\d+):(?:x?){n}`). At the end of an owed iteration that consumed nothing,
+    the loop keeps a witness of what its body can change: the captures of its groups and the mark of the bindings
+    journal. If the next iteration ends in that same state, it was *idle*, and so can every following one be.
+    - When the idle iteration left no choice point and no other path of the body had completed, the body has a
+      single path from that state: all the owed iterations are that same one, and the counter jumps to the minimum.
+    - Otherwise the counter jumps so that `(bytes left + variables + conditions + 1) × (groups of the body + 1)`
+      iterations remain. An iteration that is not idle consumes, binds a variable, activates a condition, or gives
+      a group of the body the only value it can take at this position: no path holds more of them than that
+      product, minus one. The paths that put them later are explored in the same order as before, and the paths
+      skipped only differ by where their idle iterations stand, so the first success is the same one.
+    The second jump needs a body whose outcomes are bounded that way: no list operation, no back-reference, no
+    call, and a count that no longer depends on an unknown variable. The witness is tied to its place in the
+    search by a serial number kept in an undone register, so backtracking never leaves a stale one. A loop whose
+    empty iterations keep changing something stops taking witnesses for a while (16 iterations, then twice as many
+    each time, up to 4,096), so that they cost it next to nothing.
+11. **The automaton as a last word.** When backtracking reaches the threshold where a pure regex turns its memo on
+    and no memo applies (variables, back-references), the automaton — a superset of the matches — runs once: if
+    it rejects the whole text, or finds no possible match after the origin of the search, the call ends there.
 
 ## Tests and quality
 

@@ -1,8 +1,11 @@
 #include "Algex/Arithmetic.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <limits>
+#include <optional>
+#include <utility>
 
 namespace Algex::Arithmetic {
 
@@ -243,13 +246,176 @@ void appendHexadecimal(Integer value, std::string& output)
     output.append(digits.data(), converted.ptr);
 }
 
+EvaluationStatus testPrimality(Integer value, Integer& result)
+{
+    result = isPrime(value) ? 1 : 0;
+    return EvaluationStatus::Valid;
+}
+
+namespace {
+
+EvaluationStatus adopt(std::optional<BigInteger> computed, BigInteger& result)
+{
+    if (!computed) {
+        return EvaluationStatus::IntegerTooLarge;
+    }
+    result = std::move(*computed);
+    return EvaluationStatus::Valid;
+}
+
+bool consistsOfDecimalDigits(std::string_view text)
+{
+    return std::ranges::all_of(text, [](char character) { return character >= '0' && character <= '9'; });
+}
+
+bool consistsOfHexadecimalDigits(std::string_view text)
+{
+    return std::ranges::all_of(text, [](char character) {
+        return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') || (character >= 'A' && character <= 'F');
+    });
+}
+
+}
+
+EvaluationStatus add(const BigInteger& left, const BigInteger& right, BigInteger& result)
+{
+    return adopt(BigInteger::sum(left, right), result);
+}
+
+EvaluationStatus subtract(const BigInteger& left, const BigInteger& right, BigInteger& result)
+{
+    return adopt(BigInteger::difference(left, right), result);
+}
+
+EvaluationStatus multiply(const BigInteger& left, const BigInteger& right, BigInteger& result)
+{
+    return adopt(BigInteger::product(left, right), result);
+}
+
+EvaluationStatus negate(const BigInteger& value, BigInteger& result)
+{
+    result = value.negated();
+    return EvaluationStatus::Valid;
+}
+
+EvaluationStatus absolute(const BigInteger& value, BigInteger& result)
+{
+    result = value.absolute();
+    return EvaluationStatus::Valid;
+}
+
+EvaluationStatus floorDivide(const BigInteger& dividend, const BigInteger& divisor, BigInteger& quotient)
+{
+    if (divisor.isZero()) {
+        return EvaluationStatus::DivisionByZero;
+    }
+    BigInteger computed;
+    BigInteger::divideFloored(dividend, divisor, &computed, nullptr);
+    quotient = std::move(computed);
+    return EvaluationStatus::Valid;
+}
+
+EvaluationStatus floorModulo(const BigInteger& dividend, const BigInteger& divisor, BigInteger& remainder)
+{
+    if (divisor.isZero()) {
+        return EvaluationStatus::DivisionByZero;
+    }
+    BigInteger computed;
+    BigInteger::divideFloored(dividend, divisor, nullptr, &computed);
+    remainder = std::move(computed);
+    return EvaluationStatus::Valid;
+}
+
+EvaluationStatus power(const BigInteger& base, const BigInteger& exponent, BigInteger& result)
+{
+    if (exponent.isNegative()) {
+        return EvaluationStatus::NegativeExponent;
+    }
+    return adopt(BigInteger::power(base, exponent), result);
+}
+
+EvaluationStatus greatestCommonDivisor(const BigInteger& left, const BigInteger& right, BigInteger& result)
+{
+    result = BigInteger::greatestCommonDivisor(left, right);
+    return EvaluationStatus::Valid;
+}
+
+EvaluationStatus testPrimality(const BigInteger& value, BigInteger& result)
+{
+    if (value.fitsInteger()) {
+        result = isPrime(value.integer()) ? 1 : 0;
+        return EvaluationStatus::Valid;
+    }
+    if (value.isNegative()) {
+        result = 0;
+        return EvaluationStatus::Valid;
+    }
+    if (value.bitLength() > maximumPrimalityTestBits) {
+        return EvaluationStatus::PrimalityTestTooLarge;
+    }
+    result = value.isProbablePrime() ? 1 : 0;
+    return EvaluationStatus::Valid;
+}
+
+EvaluationStatus parseDecimal(std::string_view text, bool allowSign, BigInteger& result)
+{
+    Integer small = 0;
+    const EvaluationStatus status = parseDecimal(text, allowSign, small);
+    if (status != EvaluationStatus::Overflow) {
+        if (status == EvaluationStatus::Valid) {
+            result = small;
+        }
+        return status;
+    }
+    bool negative = false;
+    if (allowSign && (text.front() == '-' || text.front() == '+')) {
+        negative = text.front() == '-';
+        text.remove_prefix(1);
+    }
+    if (!consistsOfDecimalDigits(text)) {
+        return EvaluationStatus::NotANumber;
+    }
+    return adopt(BigInteger::parseDecimalDigits(text, negative), result);
+}
+
+EvaluationStatus parseHexadecimal(std::string_view text, BigInteger& result)
+{
+    Integer small = 0;
+    const EvaluationStatus status = parseHexadecimal(text, small);
+    if (status != EvaluationStatus::Overflow) {
+        if (status == EvaluationStatus::Valid) {
+            result = small;
+        }
+        return status;
+    }
+    if (!consistsOfHexadecimalDigits(text)) {
+        return EvaluationStatus::NotANumber;
+    }
+    return adopt(BigInteger::parseHexadecimalDigits(text), result);
+}
+
+void appendDecimal(const BigInteger& value, std::string& output)
+{
+    value.appendDecimal(output);
+}
+
+void appendHexadecimal(const BigInteger& value, std::string& output)
+{
+    value.appendHexadecimal(output);
+}
+
 std::string_view describe(EvaluationStatus status)
 {
+    static_assert(maximumIntegerBits == 65536 && maximumPrimalityTestBits == 4096, "update the messages below");
     switch (status) {
     case EvaluationStatus::Valid:
         return "valid";
     case EvaluationStatus::Overflow:
         return "overflow (64-bit integers)";
+    case EvaluationStatus::IntegerTooLarge:
+        return "integer too large (65,536 bits at most, about 19,700 digits)";
+    case EvaluationStatus::PrimalityTestTooLarge:
+        return "isPrime is limited to numbers of 4,096 bits (about 1,230 digits)";
     case EvaluationStatus::DivisionByZero:
         return "division by zero";
     case EvaluationStatus::NegativeExponent:

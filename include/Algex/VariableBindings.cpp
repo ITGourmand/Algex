@@ -25,8 +25,15 @@ void VariableBindings::prepare(const ConstraintCatalog& constraintCatalog, const
         }
     }
     initialActiveFlags.assign(catalog->size(), 0);
+    solvableFromStart.clear();
     for (ConstraintIndex index = 0; index < catalog->size(); ++index) {
-        initialActiveFlags[index] = catalog->at(index).activeFromStart ? 1 : 0;
+        const Constraint& constraint = catalog->at(index);
+        initialActiveFlags[index] = constraint.activeFromStart ? 1 : 0;
+        const bool fixesItsOnlyVariable = std::has_single_bit(constraint.dependencies)
+            && (constraint.equation || constraint.definitionOf(lowestVariableIn(constraint.dependencies)) != nullptr);
+        if (constraint.activeFromStart && fixesItsOnlyVariable) {
+            solvableFromStart.push_back(index);
+        }
     }
     activeFlags = initialActiveFlags;
     reset();
@@ -34,7 +41,7 @@ void VariableBindings::prepare(const ConstraintCatalog& constraintCatalog, const
 
 void VariableBindings::reset()
 {
-    for (std::vector<Integer>& list : integerLists) {
+    for (std::vector<BigInteger>& list : integerLists) {
         list.clear();
     }
     for (std::vector<std::string_view>& list : textLists) {
@@ -46,15 +53,36 @@ void VariableBindings::reset()
     std::ranges::copy(initialActiveFlags, activeFlags.begin());
     trail.clear();
     pending.clear();
-    failure = ConstraintFailure{};
+    failure.constraint = noConstraint;
+    failure.reason = ConstraintFailureReason::EvaluatedFalse;
+    failure.status = EvaluationStatus::Valid;
+    failure.deducedVariable = noVariable;
 }
 
 bool VariableBindings::bind(VariableIndex variable, Integer value)
 {
     if (isBound(variable)) {
+        const BigInteger& bound = integerValues[variable];
+        return bound.fitsInteger() && bound.integer() == value;
+    }
+    integerValues[variable] = value;
+    recordBinding(variable, noConstraint);
+    if (!constraintsEnforced) {
+        pending.clear();
+        return true;
+    }
+    return propagatePending();
+}
+
+bool VariableBindings::bind(VariableIndex variable, BigInteger value)
+{
+    if (value.fitsInteger()) {
+        return bind(variable, value.integer());
+    }
+    if (isBound(variable)) {
         return integerValues[variable] == value;
     }
-    assign(variable, value, noConstraint);
+    assign(variable, std::move(value), noConstraint);
     if (!constraintsEnforced) {
         pending.clear();
         return true;
@@ -77,7 +105,24 @@ bool VariableBindings::bindText(VariableIndex variable, std::string_view text)
 
 void VariableBindings::append(VariableIndex list, Integer value)
 {
-    integerLists[list].push_back(value);
+    integerLists[list].emplace_back(value);
+    trail.push_back(UndoRecord{UndoKind::Append, list});
+}
+
+bool VariableBindings::appendUnlessFull(VariableIndex list, Integer value)
+{
+    std::vector<BigInteger>& values = integerLists[list];
+    if (values.size() >= maximumListLength) {
+        return false;
+    }
+    values.emplace_back(value);
+    trail.push_back(UndoRecord{UndoKind::Append, list});
+    return true;
+}
+
+void VariableBindings::append(VariableIndex list, BigInteger value)
+{
+    integerLists[list].push_back(std::move(value));
     trail.push_back(UndoRecord{UndoKind::Append, list});
 }
 
@@ -97,11 +142,11 @@ bool VariableBindings::pop(VariableIndex list)
         poppedTexts.push_back(texts.back());
         texts.pop_back();
     } else {
-        std::vector<Integer>& integers = integerLists[list];
+        std::vector<BigInteger>& integers = integerLists[list];
         if (integers.empty()) {
             return false;
         }
-        poppedIntegers.push_back(integers.back());
+        poppedIntegers.push_back(std::move(integers.back()));
         integers.pop_back();
     }
     trail.push_back(UndoRecord{UndoKind::Pop, list});
@@ -122,6 +167,20 @@ bool VariableBindings::activate(ConstraintIndex constraint)
     if (!settle(constraint)) {
         pending.clear();
         return false;
+    }
+    return propagatePending();
+}
+
+bool VariableBindings::settleEachConstraintSolvableFromStart()
+{
+    if (!constraintsEnforced) {
+        return true;
+    }
+    for (const ConstraintIndex constraint : solvableFromStart) {
+        if (!settle(constraint)) {
+            pending.clear();
+            return false;
+        }
     }
     return propagatePending();
 }
@@ -163,7 +222,7 @@ void VariableBindings::undoTo(std::size_t mark)
                 textLists[record.index].push_back(poppedTexts.back());
                 poppedTexts.pop_back();
             } else {
-                integerLists[record.index].push_back(poppedIntegers.back());
+                integerLists[record.index].push_back(std::move(poppedIntegers.back()));
                 poppedIntegers.pop_back();
             }
             break;
@@ -171,23 +230,18 @@ void VariableBindings::undoTo(std::size_t mark)
     }
 }
 
-void VariableBindings::assign(VariableIndex variable, Integer value, ConstraintIndex deducingConstraint)
+void VariableBindings::assign(VariableIndex variable, BigInteger value, ConstraintIndex deducingConstraint)
 {
-    integerValues[variable] = value;
-    deducedBy[variable] = deducingConstraint;
-    boundMask |= maskOf(variable);
-    trail.push_back(UndoRecord{UndoKind::Binding, variable});
-    pending.push_back(variable);
+    integerValues[variable] = std::move(value);
+    recordBinding(variable, deducingConstraint);
 }
 
 void VariableBindings::assignText(VariableIndex variable, std::string_view text, ConstraintIndex deducingConstraint)
 {
     textValues[variable] = text;
-    deducedBy[variable] = deducingConstraint;
-    boundMask |= maskOf(variable);
-    trail.push_back(UndoRecord{UndoKind::Binding, variable});
-    pending.push_back(variable);
+    recordBinding(variable, deducingConstraint);
 }
+
 
 bool VariableBindings::settle(ConstraintIndex index)
 {
@@ -198,19 +252,19 @@ bool VariableBindings::settle(ConstraintIndex index)
         if (!result.isValid()) {
             return reject(index, ConstraintFailureReason::EvaluationError, result.status);
         }
-        return result.value != 0 || reject(index, ConstraintFailureReason::EvaluatedFalse);
+        return !result.value.isZero() || reject(index, ConstraintFailureReason::EvaluatedFalse);
     }
     if (!std::has_single_bit(unbound)) {
         return true;
     }
     const VariableIndex unknown = lowestVariableIn(unbound);
     if (constraint.equation) {
-        const AffineSolution solution = constraint.equation->solveForZero(unknown, integerValues.data());
+        AffineSolution solution = constraint.equation->solveForZero(unknown, integerValues.data());
         if (solution.kind == AffineSolutionKind::Impossible) {
             return reject(index, ConstraintFailureReason::NoIntegerSolution);
         }
         if (solution.kind == AffineSolutionKind::Determined) {
-            return deduceInteger(index, unknown, solution.value);
+            return deduceInteger(index, unknown, std::move(solution.value));
         }
     }
     if (const VariableDefinition* definition = constraint.definitionOf(unknown)) {
@@ -219,15 +273,15 @@ bool VariableBindings::settle(ConstraintIndex index)
     return true;
 }
 
-bool VariableBindings::deduceInteger(ConstraintIndex constraint, VariableIndex unknown, Integer value)
+bool VariableBindings::deduceInteger(ConstraintIndex constraint, VariableIndex unknown, BigInteger value)
 {
-    if (value < 0 && (naturalVariables & maskOf(unknown)) != 0) {
+    if (value.isNegative() && (naturalVariables & maskOf(unknown)) != 0) {
         reject(constraint, ConstraintFailureReason::NegativeSolution);
         failure.deducedVariable = unknown;
-        failure.deducedValue = value;
+        failure.deducedValue = std::move(value);
         return false;
     }
-    assign(unknown, value, constraint);
+    assign(unknown, std::move(value), constraint);
     return true;
 }
 
@@ -235,11 +289,11 @@ bool VariableBindings::deduceFromDefinition(ConstraintIndex constraint, const Va
 {
     const VariableIndex unknown = definition.variable;
     if ((textVariables & maskOf(unknown)) == 0) {
-        const EvaluationResult evaluated = definition.value.evaluate(values());
+        EvaluationResult evaluated = definition.value.evaluate(values());
         if (!evaluated.isValid()) {
             return reject(constraint, ConstraintFailureReason::EvaluationError, evaluated.status);
         }
-        return deduceInteger(constraint, unknown, evaluated.value);
+        return deduceInteger(constraint, unknown, std::move(evaluated.value));
     }
     std::string& storage = deducedTexts[unknown];
     const EvaluationStatus status = definition.value.evaluateText(values(), storage);
@@ -267,7 +321,10 @@ bool VariableBindings::propagatePending()
 
 bool VariableBindings::reject(ConstraintIndex constraint, ConstraintFailureReason reason, EvaluationStatus status)
 {
-    failure = ConstraintFailure{constraint, reason, status, noVariable, 0};
+    failure.constraint = constraint;
+    failure.reason = reason;
+    failure.status = status;
+    failure.deducedVariable = noVariable;
     return false;
 }
 

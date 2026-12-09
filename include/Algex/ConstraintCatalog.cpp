@@ -6,27 +6,27 @@ namespace Algex {
 
 EvaluationResult Constraint::check(VariableValues values) const
 {
-    const Integer* variableValues = values.integers;
-    const EvaluationResult evaluated = expression.evaluate(values);
+    EvaluationResult evaluated = expression.evaluate(values);
     if (!evaluated.isValid()) {
         return evaluated;
     }
     bool holds = false;
     switch (kind) {
     case ConstraintKind::Condition:
-        holds = evaluated.value != 0;
+        holds = !evaluated.value.isZero();
         break;
     case ConstraintKind::CountDefinition:
-        holds = variableValues[countVariable] == evaluated.value;
+        holds = values.integers[countVariable] == evaluated.value;
         break;
     case ConstraintKind::CountLowerBound:
-        holds = variableValues[countVariable] >= evaluated.value;
+        holds = values.integers[countVariable] >= evaluated.value;
         break;
     case ConstraintKind::CountUpperBound:
-        holds = variableValues[countVariable] <= evaluated.value;
+        holds = values.integers[countVariable] <= evaluated.value;
         break;
     }
-    return EvaluationResult{EvaluationStatus::Valid, holds ? 1 : 0};
+    evaluated.value = holds ? 1 : 0;
+    return evaluated;
 }
 
 const VariableDefinition* Constraint::definitionOf(VariableIndex variable) const

@@ -8,6 +8,10 @@
 namespace Algex {
 
 using Integer = std::int64_t;
+
+inline constexpr std::size_t maximumGroupNesting = 250;
+inline constexpr std::size_t maximumExpressionNesting = 100;
+inline constexpr std::size_t maximumExpressionDepth = 1000;
 using VariableIndex = std::uint32_t;
 using ConstraintIndex = std::uint32_t;
 using ProgramCounter = std::uint32_t;

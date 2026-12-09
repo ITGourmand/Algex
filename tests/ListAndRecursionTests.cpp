@@ -75,7 +75,7 @@ ALGEX_TEST(List, CountsAreCollectedPerIteration)
     const auto blocks = compiled("(?:a{c[]}b)*", "sum(c) == 5");
     const auto match = blocks->matchWhole("aabaaab");
     expectTrue(match.has_value(), "2 + 3 = 5");
-    expectList(match->integerListVariable("c"), std::vector<Integer>({2, 3}));
+    expectList(match->integerListVariable("c"), std::vector<BigInteger>{2, 3});
     expectWhole("(?:a{c[]}b)*", "sum(c) == 5", "abab", false);
     expectWhole("(?:a{c[]};)*", "count(c) == 3", "a;aa;;", true);
     expectWhole("(?:a{c[]};)*", "count(c) == 3", "a;aa;", false);
@@ -102,7 +102,7 @@ ALGEX_TEST(List, NetstringListsHaveTheirOwnLengths)
     const auto list = compiled(netstrings);
     const auto match = list->matchWhole("5:hello,3:abc,0:,12:hello, world,");
     expectTrue(match.has_value(), "a list of netstrings of different lengths");
-    expectList(match->integerListVariable("n"), std::vector<Integer>({5, 3, 0, 12}));
+    expectList(match->integerListVariable("n"), std::vector<BigInteger>{5, 3, 0, 12});
     expectWhole(netstrings, "", "5:hello,3:ab,", false);
     expectWhole(netstrings, "count(n) == 2", "1:a,2:bc,", true);
     const std::string explanation = explanationOf(netstrings, "", "1:a,2:b");
@@ -185,7 +185,7 @@ ALGEX_TEST(Recursion, VariablesFollowTheSameRulesAsLoops)
     expectWhole("(?<p>x{n}(?:-(?&p))?)", "", "xx-xx-xx", true);
     expectWhole("(?<p>x{n}(?:-(?&p))?)", "", "xx-x", false);
     const auto lists = compiled("(?<p>a{c[]}(?:,(?&p))?)");
-    expectList(lists->matchWhole("aa,aaa,a")->integerListVariable("c"), std::vector<Integer>({2, 3, 1}));
+    expectList(lists->matchWhole("aa,aaa,a")->integerListVariable("c"), std::vector<BigInteger>{2, 3, 1});
     expectWhole(R"((?<t>\[(?:(?<v[]>\d+)|(?&t))(?:,(?:(?<w>x)|(?&t)))*\]))", "", "[1,[2,x],x]", true);
 }
 
@@ -270,7 +270,7 @@ ALGEX_TEST(Stack, PopRemovesTheLastValueOfAList)
     expectList(open->textListVariable("o"), std::vector<std::string>({"("}));
     const auto counts = compiled("a{c[]}b{c}(?<-c>)a{c[]}")->matchWhole("aabbaaa");
     expectTrue(counts.has_value(), "a count list can be popped too");
-    expectList(counts->integerListVariable("c"), std::vector<Integer>({3}));
+    expectList(counts->integerListVariable("c"), std::vector<BigInteger>{3});
 }
 
 ALGEX_TEST(Stack, PopsGiveEachRecursionLevelItsOwnValue)

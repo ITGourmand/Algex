@@ -94,6 +94,13 @@ struct CountWindow {
     [[nodiscard]] bool isKnown() const { return availability == CountAvailability::Known; }
 };
 
+struct IdleIterationProfile {
+    std::uint32_t firstCaptureSlot = 0;
+    std::uint32_t captureSlotCount = 0;
+    bool tracked = false;
+    bool outcomesAreBounded = false;
+};
+
 inline constexpr std::uint32_t noMemoSlot = std::numeric_limits<std::uint32_t>::max();
 
 enum class MemoContextKind : unsigned char {
@@ -118,6 +125,7 @@ struct Program {
     std::vector<LookBehindSpecification> lookBehinds;
     std::vector<std::string> literals;
     std::vector<CountSpecification> counts;
+    std::vector<IdleIterationProfile> idleIterationProfiles;
     std::vector<CompiledExpression> boundExpressions;
     std::vector<CompiledExpression> valueExpressions;
     std::vector<std::string> valueExpressionTexts;
@@ -141,6 +149,7 @@ struct Program {
         return resolveVariableCountWindow(count, boundVariables, values);
     }
     [[nodiscard]] CountWindow resolveVariableCountWindow(const CountSpecification& count, VariableMask boundVariables, VariableValues values) const;
+    [[nodiscard]] bool countWindowIsSettled(std::uint32_t countIndex, VariableMask boundVariables) const;
 };
 
 std::string_view nameOf(Opcode opcode);

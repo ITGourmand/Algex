@@ -319,7 +319,7 @@ void ProgramCompiler::declareCaptureVariables(const std::vector<std::string>& re
         if (isList && !groupNode.capturesIntoList) {
             fail(ErrorSource::Pattern, groupNode.sourceStart, std::format("`{0}` is a list (declared with {0}[]): write this group (?<{0}[]>...)", name));
         }
-        if (!isList && std::ranges::find(referencedNames, name) == referencedNames.end()) {
+        if (!isList && !groupNode.declaredConversion && std::ranges::find(referencedNames, name) == referencedNames.end()) {
             continue;
         }
         const CaptureConversion conversion = groupNode.declaredConversion ? *groupNode.declaredConversion : inferConversion(groupNodes[group]);
@@ -449,7 +449,13 @@ void ProgramCompiler::buildRepetitionCount(NodeIndex index, bool mandatory)
     std::vector<Constraint> created;
     const RepetitionBound& minimum = node.repetition.minimum;
     if (node.repetition.exactForm && minimum.kind == RepetitionBound::Kind::Expression && expressionTree(minimum.expressionIndex).isListDeclaration()) {
-        count.appendedList = *output.variables.find(expressionTree(minimum.expressionIndex).rootNode().variableName);
+        const ExpressionTree& declaration = expressionTree(minimum.expressionIndex);
+        const std::string& name = declaration.rootNode().variableName;
+        count.appendedList = *output.variables.find(name);
+        if (output.variables.holdsText(count.appendedList)) {
+            fail(ErrorSource::Pattern, declaration.sourceOffset,
+                std::format("`{{{0}[]}}` appends a count, but the list `{0}` holds texts (its group does not read a number): use another list for the counts", name));
+        }
     } else if (boundReadsLists(node.repetition.minimum) || boundReadsLists(node.repetition.maximum)) {
         resolveComputedBounds(node, count);
     } else if (node.repetition.exactForm) {
@@ -692,10 +698,10 @@ Integer ProgramCompiler::evaluateConstantCount(const ExpressionTree& tree)
     if (!evaluated.isValid()) {
         fail(tree.source, tree.sourceOffset, std::format("repetition count cannot be computed: {}", Arithmetic::describe(evaluated.status)));
     }
-    if (evaluated.value < 0) {
+    if (evaluated.value.isNegative()) {
         fail(tree.source, tree.sourceOffset, "negative repetition count");
     }
-    return evaluated.value;
+    return evaluated.value.saturatedInteger();
 }
 
 void ProgramCompiler::computeSubroutineMinimumLengths()
@@ -1071,18 +1077,68 @@ void ProgramCompiler::emitLoop(NodeIndex owner, NodeIndex body, std::uint32_t co
     }
     const std::uint32_t loop = program.loopCount++;
     const auto modeFlag = static_cast<std::uint8_t>(mode);
-    emit(Instruction{.opcode = Opcode::LoopStart, .operand = loop}, owner);
+    const std::uint32_t start = emit(Instruction{.opcode = Opcode::LoopStart, .operand = loop}, owner);
     const Integer counterSaturation = count.constantMaximum == unboundedCount ? count.constantMinimum : unboundedCount;
     memoContextStack.push_back(MemoContextElement{MemoContextKind::LoopCounter, loop, counterSaturation});
     const std::uint32_t check = emit(Instruction{.opcode = Opcode::LoopCheck, .mode = modeFlag, .operand = loop, .countIndex = countIndex}, owner);
     memoContextStack.push_back(MemoContextElement{MemoContextKind::IterationProgress, loop});
     emit(Instruction{.opcode = Opcode::LoopIterationBegin, .operand = loop}, owner);
+    const std::uint32_t bodyStart = here();
     emitNode(body);
-    emit(Instruction{.opcode = Opcode::LoopIterationEnd, .operand = loop, .countIndex = countIndex, .target = check}, owner);
+    const bool canOweEmptyIterations = bodyIsNullable && !rejectsEmptyIterations;
+    const IdleIterationProfile idleIterations = canOweEmptyIterations ? idleIterationProfileOf(bodyStart, here()) : IdleIterationProfile{};
+    const auto tracksIdleIterations = static_cast<std::uint8_t>(idleIterations.tracked ? 1 : 0);
+    program.idleIterationProfiles.resize(program.loopCount);
+    program.idleIterationProfiles[loop] = idleIterations;
+    program.instructions[start].mode = tracksIdleIterations;
+    emit(Instruction{.opcode = Opcode::LoopIterationEnd, .mode = tracksIdleIterations, .operand = loop, .countIndex = countIndex, .target = check}, owner);
     memoContextStack.pop_back();
     memoContextStack.pop_back();
     program.instructions[check].target = here();
     emit(Instruction{.opcode = Opcode::LoopExit, .operand = loop, .countIndex = countIndex}, owner);
+}
+
+IdleIterationProfile ProgramCompiler::idleIterationProfileOf(std::uint32_t bodyStart, std::uint32_t bodyEnd) const
+{
+    IdleIterationProfile profile{.tracked = true, .outcomesAreBounded = true};
+    std::uint32_t firstGroup = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t lastGroup = 0;
+    const auto coverGroup = [&](std::uint32_t group) {
+        firstGroup = std::min(firstGroup, group);
+        lastGroup = std::max(lastGroup, group);
+    };
+    for (std::uint32_t pc = bodyStart; pc < bodyEnd; ++pc) {
+        const Instruction& instruction = program.instructions[pc];
+        switch (instruction.opcode) {
+        case Opcode::SaveCapture:
+            coverGroup(instruction.operand / 2);
+            break;
+        case Opcode::CallSubroutine:
+        case Opcode::AppendCapture:
+        case Opcode::PopList:
+        case Opcode::BackReference:
+            profile.outcomesAreBounded = false;
+            break;
+        case Opcode::RepeatByteSet:
+        case Opcode::RepeatCodePointSet:
+        case Opcode::RepeatLiteral:
+        case Opcode::LoopExit:
+            if (instruction.captureGroup != 0) {
+                coverGroup(instruction.captureGroup);
+            }
+            if (program.counts[instruction.countIndex].appendedList != noVariable) {
+                profile.outcomesAreBounded = false;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    if (firstGroup <= lastGroup) {
+        profile.firstCaptureSlot = 2 * firstGroup;
+        profile.captureSlotCount = 2 * (lastGroup - firstGroup + 1);
+    }
+    return profile;
 }
 
 void ProgramCompiler::emitSubMatch(NodeIndex owner, SubMatchKind kind, NodeIndex body, std::uint32_t lookBehindIndex)
@@ -1152,12 +1208,11 @@ std::uint32_t ProgramCompiler::internCodePointMatcher(const CodePointSet& set)
 
 std::uint32_t ProgramCompiler::internLiteral(std::string literal)
 {
-    const auto existing = std::ranges::find(program.literals, literal);
-    if (existing != program.literals.end()) {
-        return static_cast<std::uint32_t>(existing - program.literals.begin());
+    const auto [existing, inserted] = literalIndices.try_emplace(literal, static_cast<std::uint32_t>(program.literals.size()));
+    if (inserted) {
+        program.literals.push_back(std::move(literal));
     }
-    program.literals.push_back(std::move(literal));
-    return static_cast<std::uint32_t>(program.literals.size() - 1);
+    return existing->second;
 }
 
 void ProgramCompiler::assignMemoSlots()
@@ -1557,117 +1612,140 @@ ProgramCompiler::LiteralFacts ProgramCompiler::foldedFacts(LiteralFacts facts)
     return facts;
 }
 
+ProgramCompiler::LiteralFacts ProgramCompiler::exactLiteralFacts(std::string text, bool ignoresCase)
+{
+    if (text.size() > longestTrackedLiteral) {
+        return LiteralFacts{.ignoresCase = ignoresCase, .prefix = firstBytesOfText(text), .suffix = lastBytesOfText(text), .required = firstBytesOfText(text)};
+    }
+    return LiteralFacts{.exact = true, .ignoresCase = ignoresCase, .text = text, .prefix = text, .suffix = text, .required = text};
+}
+
 ProgramCompiler::LiteralFacts ProgramCompiler::literalFactsOf(NodeIndex index) const
 {
     const PatternNode& node = syntax.node(index);
-    const auto exactly = [](std::string text, bool ignoresCase = false) {
-        LiteralFacts facts{.exact = true, .ignoresCase = ignoresCase, .text = text, .prefix = text, .suffix = text, .required = text};
-        if (text.size() > longestTrackedLiteral) {
-            facts = LiteralFacts{.ignoresCase = ignoresCase, .prefix = firstBytesOfText(text), .suffix = lastBytesOfText(text), .required = firstBytesOfText(text)};
-        }
-        return facts;
-    };
     switch (node.kind) {
-    case PatternNodeKind::Empty:
-    case PatternNodeKind::Anchor:
-    case PatternNodeKind::Condition:
-        return exactly({});
-    case PatternNodeKind::LookAround:
-        if (node.lookAround == LookAroundKind::PositiveLookAhead) {
-            const LiteralFacts inner = literalFactsOf(node.children[0]);
-            return LiteralFacts{.ignoresCase = inner.ignoresCase, .required = inner.required};
-        }
-        return exactly({});
-    case PatternNodeKind::Literal:
-        return node.caseInsensitive ? exactly(lowercased(node.literalBytes), true) : exactly(node.literalBytes);
-    case PatternNodeKind::ByteClass:
-        if (const auto only = node.byteSet.onlyByte()) {
-            return exactly(std::string(1, static_cast<char>(*only)));
-        }
-        return {};
-    case PatternNodeKind::CodePointClass:
-        if (const auto only = node.codePoints.onlyCodePoint()) {
-            return exactly(encodeUtf8(*only));
-        }
-        return {};
     case PatternNodeKind::Group:
     case PatternNodeKind::AtomicGroup:
     case PatternNodeKind::ListPop:
         return literalFactsOf(node.children[0]);
-    case PatternNodeKind::Sequence: {
-        LiteralFacts combined = exactly({});
-        for (const NodeIndex child : node.children) {
-            LiteralFacts next = literalFactsOf(child);
-            if (combined.ignoresCase != next.ignoresCase) {
-                combined = foldedFacts(std::move(combined));
-                next = foldedFacts(std::move(next));
-            }
-            const bool ignoresCase = combined.ignoresCase;
-            if (combined.exact && next.exact) {
-                combined = exactly(combined.text + next.text, ignoresCase);
-                continue;
-            }
-            LiteralFacts joined{.ignoresCase = ignoresCase};
-            joined.prefix = combined.exact ? firstBytesOfText(combined.text + next.prefix) : combined.prefix;
-            joined.suffix = next.exact ? lastBytesOfText(combined.suffix + next.text) : next.suffix;
-            joined.required = rarestOf({combined.required, next.required, combined.suffix + next.prefix, joined.prefix, joined.suffix}, ignoresCase);
-            combined = std::move(joined);
-        }
-        return combined;
+    case PatternNodeKind::LookAround:
+        return lookAroundLiteralFactsOf(node);
+    case PatternNodeKind::Sequence:
+        return sequenceLiteralFactsOf(node);
+    case PatternNodeKind::Alternation:
+        return alternationLiteralFactsOf(node);
+    case PatternNodeKind::Repetition:
+        return repetitionLiteralFactsOf(node);
+    default:
+        return leafLiteralFactsOf(node);
     }
-    case PatternNodeKind::Alternation: {
-        std::vector<LiteralFacts> branches;
-        bool anyIgnoresCase = false;
-        for (const NodeIndex child : node.children) {
-            branches.push_back(literalFactsOf(child));
-            anyIgnoresCase = anyIgnoresCase || branches.back().ignoresCase;
+}
+
+ProgramCompiler::LiteralFacts ProgramCompiler::leafLiteralFactsOf(const PatternNode& node) const
+{
+    switch (node.kind) {
+    case PatternNodeKind::Empty:
+    case PatternNodeKind::Anchor:
+    case PatternNodeKind::Condition:
+        return exactLiteralFacts({});
+    case PatternNodeKind::Literal:
+        return node.caseInsensitive ? exactLiteralFacts(lowercased(node.literalBytes), true) : exactLiteralFacts(node.literalBytes);
+    case PatternNodeKind::ByteClass:
+        if (const auto only = node.byteSet.onlyByte()) {
+            return exactLiteralFacts(std::string(1, static_cast<char>(*only)));
         }
-        if (anyIgnoresCase) {
-            for (LiteralFacts& branch : branches) {
-                branch = foldedFacts(std::move(branch));
-            }
+        return {};
+    case PatternNodeKind::CodePointClass:
+        if (const auto only = node.codePoints.onlyCodePoint()) {
+            return exactLiteralFacts(encodeUtf8(*only));
         }
-        if (std::ranges::all_of(branches, [&](const LiteralFacts& branch) { return branch.exact && branch.text == branches.front().text; })) {
-            return branches.front();
-        }
-        LiteralFacts common{.ignoresCase = anyIgnoresCase, .prefix = branches.front().prefix, .suffix = branches.front().suffix};
-        for (const LiteralFacts& branch : branches) {
-            common.prefix.resize(static_cast<std::size_t>(std::ranges::mismatch(common.prefix, branch.prefix).in1 - common.prefix.begin()));
-            const auto suffixMismatch = std::ranges::mismatch(common.suffix | std::views::reverse, branch.suffix | std::views::reverse).in1;
-            common.suffix.erase(0, common.suffix.size() - static_cast<std::size_t>(suffixMismatch - (common.suffix | std::views::reverse).begin()));
-        }
-        common.required = rarestOf({common.prefix, common.suffix}, anyIgnoresCase);
-        return common;
-    }
-    case PatternNodeKind::Repetition: {
-        const RepetitionSyntax& repetition = node.repetition;
-        if (repetition.minimum.kind != RepetitionBound::Kind::Constant || repetition.minimum.constant < 1) {
-            return {};
-        }
-        const LiteralFacts body = literalFactsOf(node.children[0]);
-        const auto minimum = static_cast<std::size_t>(std::min<Integer>(repetition.minimum.constant, longestTrackedLiteral + 1));
-        if (body.exact) {
-            std::string repeated;
-            for (std::size_t copy = 0; copy < minimum && repeated.size() <= longestTrackedLiteral; ++copy) {
-                repeated += body.text;
-            }
-            const bool fixedCount = repetition.maximum.kind == RepetitionBound::Kind::Constant && repetition.maximum.constant == repetition.minimum.constant;
-            if (fixedCount && repetition.minimum.constant <= static_cast<Integer>(longestTrackedLiteral)) {
-                return exactly(repeated, body.ignoresCase);
-            }
-            return LiteralFacts{.ignoresCase = body.ignoresCase, .prefix = firstBytesOfText(repeated), .suffix = lastBytesOfText(repeated), .required = firstBytesOfText(repeated)};
-        }
-        return LiteralFacts{.ignoresCase = body.ignoresCase,
-            .prefix = body.prefix,
-            .suffix = body.suffix,
-            .required = rarestOf({body.required, minimum >= 2 ? body.suffix + body.prefix : std::string()}, body.ignoresCase)};
-    }
-    case PatternNodeKind::BackReference:
-    case PatternNodeKind::ExpressionReference:
-    case PatternNodeKind::SubroutineCall:
+        return {};
+    default:
         return {};
     }
-    return {};
+}
+
+ProgramCompiler::LiteralFacts ProgramCompiler::lookAroundLiteralFactsOf(const PatternNode& node) const
+{
+    if (node.lookAround != LookAroundKind::PositiveLookAhead) {
+        return exactLiteralFacts({});
+    }
+    const LiteralFacts inner = literalFactsOf(node.children[0]);
+    return LiteralFacts{.ignoresCase = inner.ignoresCase, .required = inner.required};
+}
+
+ProgramCompiler::LiteralFacts ProgramCompiler::sequenceLiteralFactsOf(const PatternNode& node) const
+{
+    LiteralFacts combined = exactLiteralFacts({});
+    for (const NodeIndex child : node.children) {
+        LiteralFacts next = literalFactsOf(child);
+        if (combined.ignoresCase != next.ignoresCase) {
+            combined = foldedFacts(std::move(combined));
+            next = foldedFacts(std::move(next));
+        }
+        const bool ignoresCase = combined.ignoresCase;
+        if (combined.exact && next.exact) {
+            combined = exactLiteralFacts(combined.text + next.text, ignoresCase);
+            continue;
+        }
+        LiteralFacts joined{.ignoresCase = ignoresCase};
+        joined.prefix = combined.exact ? firstBytesOfText(combined.text + next.prefix) : combined.prefix;
+        joined.suffix = next.exact ? lastBytesOfText(combined.suffix + next.text) : next.suffix;
+        joined.required = rarestOf({combined.required, next.required, combined.suffix + next.prefix, joined.prefix, joined.suffix}, ignoresCase);
+        combined = std::move(joined);
+    }
+    return combined;
+}
+
+ProgramCompiler::LiteralFacts ProgramCompiler::alternationLiteralFactsOf(const PatternNode& node) const
+{
+    std::vector<LiteralFacts> branches;
+    bool anyIgnoresCase = false;
+    for (const NodeIndex child : node.children) {
+        branches.push_back(literalFactsOf(child));
+        anyIgnoresCase = anyIgnoresCase || branches.back().ignoresCase;
+    }
+    if (anyIgnoresCase) {
+        for (LiteralFacts& branch : branches) {
+            branch = foldedFacts(std::move(branch));
+        }
+    }
+    if (std::ranges::all_of(branches, [&](const LiteralFacts& branch) { return branch.exact && branch.text == branches.front().text; })) {
+        return branches.front();
+    }
+    LiteralFacts common{.ignoresCase = anyIgnoresCase, .prefix = branches.front().prefix, .suffix = branches.front().suffix};
+    for (const LiteralFacts& branch : branches) {
+        common.prefix.resize(static_cast<std::size_t>(std::ranges::mismatch(common.prefix, branch.prefix).in1 - common.prefix.begin()));
+        const auto suffixMismatch = std::ranges::mismatch(common.suffix | std::views::reverse, branch.suffix | std::views::reverse).in1;
+        common.suffix.erase(0, common.suffix.size() - static_cast<std::size_t>(suffixMismatch - (common.suffix | std::views::reverse).begin()));
+    }
+    common.required = rarestOf({common.prefix, common.suffix}, anyIgnoresCase);
+    return common;
+}
+
+ProgramCompiler::LiteralFacts ProgramCompiler::repetitionLiteralFactsOf(const PatternNode& node) const
+{
+    const RepetitionSyntax& repetition = node.repetition;
+    if (repetition.minimum.kind != RepetitionBound::Kind::Constant || repetition.minimum.constant < 1) {
+        return {};
+    }
+    const LiteralFacts body = literalFactsOf(node.children[0]);
+    const auto minimum = static_cast<std::size_t>(std::min<Integer>(repetition.minimum.constant, longestTrackedLiteral + 1));
+    if (body.exact) {
+        std::string repeated;
+        for (std::size_t copy = 0; copy < minimum && repeated.size() <= longestTrackedLiteral; ++copy) {
+            repeated += body.text;
+        }
+        const bool fixedCount = repetition.maximum.kind == RepetitionBound::Kind::Constant && repetition.maximum.constant == repetition.minimum.constant;
+        if (fixedCount && repetition.minimum.constant <= static_cast<Integer>(longestTrackedLiteral)) {
+            return exactLiteralFacts(repeated, body.ignoresCase);
+        }
+        return LiteralFacts{.ignoresCase = body.ignoresCase, .prefix = firstBytesOfText(repeated), .suffix = lastBytesOfText(repeated), .required = firstBytesOfText(repeated)};
+    }
+    return LiteralFacts{.ignoresCase = body.ignoresCase,
+        .prefix = body.prefix,
+        .suffix = body.suffix,
+        .required = rarestOf({body.required, minimum >= 2 ? body.suffix + body.prefix : std::string()}, body.ignoresCase)};
 }
 
 void ProgramCompiler::fail(ErrorSource source, std::size_t position, std::string message) const

@@ -31,4 +31,7 @@ reads raw bytes instead, for binary files or other encodings.
 Options: `-W/--where`, `-x`, `-i`, `-b/--bytes`, `-v`, `-o`, `-n`, `-c`, `-V/--show-variables`, `--color`, `-e/--explain`,
 `-g/--generate`, `-G/--counter-examples`, `--max-length`, `--seed`, `--budget`, `--disassemble`, `--check`,
 `--no-warnings`, `--version`. The warnings of the analysis ([section 7](syntax.md#7-what-the-compiler-checks)) are printed on stderr, before the results.
-Exit status as in grep: 0 = found, 1 = nothing, 2 = error.
+Without a file, or for a file named `-`, the standard input is read (in binary on Windows too). Exit status as in
+grep: 0 = found, 1 = nothing, 2 = error — a file that cannot be read (a directory, a missing file: the reason is
+printed and the other files are still searched) or a line skipped because it exceeded `--budget` (10,000,000
+backtracks by default; the line is named on stderr).

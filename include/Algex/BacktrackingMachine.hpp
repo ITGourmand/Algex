@@ -40,15 +40,16 @@ enum class FailureKind : unsigned char {
     RecursionWithoutProgress,
     RecursionTooDeep,
     EmptyListPopped,
+    ListFull,
 };
 
 struct VariableSnapshot {
     VariableIndex variable = noVariable;
-    Integer value = 0;
+    BigInteger value{};
     std::string text{};
     ConstraintIndex deducedBy = noConstraint;
     std::size_t listSize = 0;
-    std::vector<Integer> integerListTail{};
+    std::vector<BigInteger> integerListTail{};
     std::vector<std::string> textListTail{};
 };
 
@@ -85,7 +86,8 @@ public:
     void useAttemptsOnly(bool enabled) { attemptsOnly = enabled; }
 
     [[nodiscard]] bool matchWhole(std::string_view text, bool needsCaptures = true);
-    [[nodiscard]] bool searchFrom(std::string_view text, std::size_t from, bool needsCaptures = true, SearchContinuation continuation = SearchContinuation::Fresh);
+    [[nodiscard]] bool matchPrefix(std::string_view text, std::size_t from);
+    [[nodiscard]] bool searchFrom(std::string_view text, std::size_t from, bool needsCaptures = true, SearchContinuation continuation = SearchContinuation::Fresh, std::size_t emptyMatchForbiddenAt = unsetPosition);
 
     [[nodiscard]] std::size_t matchStart() const { return captures[0]; }
     [[nodiscard]] std::size_t matchEnd() const { return captures[1]; }
@@ -106,12 +108,19 @@ private:
         Accept,
     };
 
+    enum class CallKind : unsigned char {
+        WholeMatch,
+        Prefix,
+        Search,
+    };
+
     enum class RegisterKind : unsigned char {
         CaptureSlot,
         OpenCaptureStart,
         LoopCounter,
         IterationStart,
         ProgressMark,
+        IdleWitness,
         CurrentFrame,
         FramePush,
     };
@@ -163,7 +172,21 @@ private:
         std::uint64_t previousValue;
     };
 
-    void beginCall(std::string_view text);
+    struct IdleIterationWitness {
+        std::uint64_t serial = 0;
+        Integer completedIterations = 0;
+        std::size_t bindingMark = 0;
+        std::size_t choiceCount = 0;
+        std::uint64_t iterationEndsSeen = 0;
+        std::uint64_t iterationEndsSeenBefore = 0;
+        std::size_t capturesOffset = 0;
+        std::uint32_t changingIterationsInARow = 0;
+        std::uint32_t pauseLength = 0;
+        std::uint32_t pausedIterations = 0;
+    };
+
+    void beginCall(std::string_view text, CallKind kind, std::size_t origin);
+    [[nodiscard, gnu::noinline]] bool automatonRulesOutTheCall();
     bool attempt(std::size_t start);
     template <bool RecordFailures> bool run(std::size_t start);
     template <bool RecordFailures> [[gnu::always_inline]] StepOutcome step(ProgramCounter& pc, std::size_t& position);
@@ -196,12 +219,20 @@ private:
     [[nodiscard]] bool anchorHolds(AnchorKind anchor, std::size_t position) const;
     [[nodiscard]] bool matchBackReference(const Instruction& instruction, std::size_t& position) const;
     template <bool RecordFailures> bool bindCapture(const Instruction& instruction, std::size_t position, ProgramCounter pc);
+    EvaluationStatus readCapturedInteger(std::uint32_t group, CaptureConversion conversion, BigInteger& value);
+    [[nodiscard]] static bool digitCountExcludes(std::string_view captured, CaptureConversion conversion, const BigInteger& known);
     template <bool RecordFailures> bool matchExpression(const Instruction& instruction, std::size_t& position, ProgramCounter pc);
     template <bool RecordFailures> bool appendCapture(const Instruction& instruction, std::size_t position, ProgramCounter pc);
     template <bool RecordFailures> bool enterSubroutine(const Instruction& instruction, ProgramCounter& pc, std::size_t position);
     bool returnFromSubroutine(const Instruction& instruction, ProgramCounter& pc);
     template <bool RecordFailures> bool countWindowIsKnown(const CountWindow& window, std::size_t position, ProgramCounter pc);
-    void appendRepetitionCount(const Instruction& instruction, Integer count);
+    template <bool RecordFailures> bool appendRepetitionCount(const Instruction& instruction, Integer count, std::size_t position, ProgramCounter pc);
+    template <bool RecordFailures> bool listHasRoom(VariableIndex list, std::size_t position, ProgramCounter pc);
+    void chargeEmptyIteration(Integer iterationsStillOwed);
+    [[gnu::noinline]] void chargeStormIteration();
+    [[nodiscard]] bool budgetIsExceeded() const { return limits.maximumBacktracks != 0 && backtracksThisCall + emptyIterationsThisCall > limits.maximumBacktracks; }
+    [[nodiscard, gnu::noinline]] Integer completedAfterEmptyIteration(const Instruction& instruction, Integer completed, Integer owedMinimum, std::size_t position);
+    [[nodiscard]] Integer iterationsWorthRunningAfterIdleOne(const IdleIterationProfile& profile, std::uint32_t countIndex, std::size_t position) const;
 
     void pushChoice(ChoicePoint choice);
     void pushAlternative(ProgramCounter target, std::size_t position);
@@ -220,12 +251,18 @@ private:
     MatchLimits limits;
     std::string_view subject;
     bool requireWholeText = false;
+    bool startsOnCharacters = false;
+    std::size_t forbiddenEmptyMatchPosition = unsetPosition;
     std::optional<unsigned char> onlyFirstByte;
     std::vector<std::size_t> captures;
     std::vector<std::size_t> openCaptureStarts;
     std::vector<Integer> loopCounters;
     std::vector<std::size_t> loopIterationStarts;
     std::vector<std::size_t> progressMarks;
+    std::vector<std::uint64_t> idleWitnessSerials;
+    std::vector<IdleIterationWitness> idleIterationWitnesses;
+    std::vector<std::size_t> witnessedCaptures;
+    std::uint64_t lastIdleWitnessSerial = 0;
     static constexpr std::size_t noFrame = std::numeric_limits<std::size_t>::max();
     std::vector<CallFrame> callFrames;
     std::vector<std::uint64_t> savedFrameRegisters;
@@ -236,13 +273,24 @@ private:
     VariableBindings bindings;
     std::string expressionText;
     std::uint64_t backtracksThisCall = 0;
+    std::uint64_t emptyIterationsThisCall = 0;
+    std::uint64_t unchargedEmptyIterationsThisCall = 0;
     std::uint64_t stepsThisCall = 0;
     std::uint64_t memoActivationThreshold = 0;
     bool memoActive = false;
     std::vector<std::uint64_t> memoVisited;
     ContextualMemo contextualMemo;
     std::vector<std::uint64_t> contextualKey;
+    struct ParsedCapture {
+        std::size_t start = unsetPosition;
+        std::size_t end = 0;
+        CaptureConversion conversion = CaptureConversion::Decimal;
+        BigInteger value;
+    };
+
     std::vector<KnownRun> knownRuns;
+    std::vector<ParsedCapture> parsedCaptures;
+    bool parsedCapturesAreKnown = false;
     std::vector<std::array<bool, 256>> byteSetMembership;
     std::vector<KnownCodePointRun> knownCodePointRuns;
     static constexpr std::size_t noSkipList = std::numeric_limits<std::size_t>::max();
@@ -253,6 +301,10 @@ private:
     std::vector<std::uint32_t> descendingSkipLinks;
     bool recordingFailures = false;
     bool attemptsOnly = false;
+    CallKind callKind = CallKind::Search;
+    std::size_t callOrigin = 0;
+    bool automatonConsultedThisCall = false;
+    bool callRuledOutByAutomaton = false;
     FailureReport report;
     std::optional<LazyDfa> anchoredForwardDfa;
     std::optional<LazyDfa> unanchoredForwardDfa;

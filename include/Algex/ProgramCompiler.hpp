@@ -4,6 +4,8 @@
 
 #include <expected>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -78,6 +80,7 @@ private:
     [[nodiscard]] bool continuationCannotStartWithin(NodeIndex repetition, const ByteSet& runStartBytes) const;
     [[nodiscard]] std::int16_t onlyFollowingByte(NodeIndex repetition, bool runOfCodePoints) const;
     void emitLoop(NodeIndex owner, NodeIndex body, std::uint32_t countIndex, RepetitionMode mode);
+    [[nodiscard]] IdleIterationProfile idleIterationProfileOf(std::uint32_t bodyStart, std::uint32_t bodyEnd) const;
     void emitSubMatch(NodeIndex owner, SubMatchKind kind, NodeIndex body, std::uint32_t lookBehindIndex);
     void emitActivations(NodeIndex index);
     std::uint32_t emit(Instruction instruction, NodeIndex source);
@@ -96,6 +99,12 @@ private:
     [[nodiscard]] std::optional<std::size_t> maximumLengthOf(NodeIndex index) const;
     [[nodiscard]] FirstBytes firstBytesOf(NodeIndex index) const;
     [[nodiscard]] LiteralFacts literalFactsOf(NodeIndex index) const;
+    [[nodiscard]] static LiteralFacts exactLiteralFacts(std::string text, bool ignoresCase = false);
+    [[gnu::noinline]] LiteralFacts leafLiteralFactsOf(const PatternNode& node) const;
+    [[gnu::noinline]] LiteralFacts lookAroundLiteralFactsOf(const PatternNode& node) const;
+    [[gnu::noinline]] LiteralFacts sequenceLiteralFactsOf(const PatternNode& node) const;
+    [[gnu::noinline]] LiteralFacts alternationLiteralFactsOf(const PatternNode& node) const;
+    [[gnu::noinline]] LiteralFacts repetitionLiteralFactsOf(const PatternNode& node) const;
     [[nodiscard]] static LiteralFacts foldedFacts(LiteralFacts facts);
     [[nodiscard]] std::optional<InnerLiteral> innerLiteralOf(const std::vector<NodeIndex>& elements) const;
     void flattenLeadingElements(NodeIndex index, std::vector<NodeIndex>& elements) const;
@@ -108,6 +117,7 @@ private:
     CompiledPattern& output;
     const PatternSyntax& syntax;
     Program& program;
+    std::unordered_map<std::string, std::uint32_t> literalIndices;
     std::vector<std::pair<NodeIndex, bool>> reachableNodes;
     std::vector<std::uint8_t> instructionIsMemoUnsafe;
     std::uint32_t memoUnsafeDepth = 0;

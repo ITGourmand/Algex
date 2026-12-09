@@ -81,14 +81,14 @@ ValueKind ExpressionTypeChecker::kindOf(ExpressionNodeIndex index)
     case ExpressionNodeKind::ListElement: {
         const VariableTyping typing = typingOf(node);
         if (!typing.isList) {
-            fail(node.sourceStart, std::format("`{0}` is not a list: declare it with [] (a{{{0}[]}} or (?<{0}[]>...)) to index it", node.variableName));
+            failNotAList(node);
         }
         require(node.operands[0], ValueKind::Integer, "a list index");
         result = typing.elementKind;
         break;
     }
     case ExpressionNodeKind::ListDeclaration:
-        fail(node.sourceStart, std::format("`{0}[]` declares a list: write it alone in a quantifier {{{0}[]}} or in a group name (?<{0}[]>...)", node.variableName));
+        failMisplacedListDeclaration(node);
     case ExpressionNodeKind::Negation:
         require(node.operands[0], ValueKind::Integer, "the `-` sign");
         result = ValueKind::Integer;
@@ -105,7 +105,7 @@ ValueKind ExpressionTypeChecker::kindOf(ExpressionNodeIndex index)
         const ValueKind left = kindOf(node.operands[0]);
         const ValueKind right = kindOf(node.operands[1]);
         if (left != right || (left != ValueKind::Integer && left != ValueKind::Text)) {
-            fail(node.sourceStart, "`+` expects two integers or two texts");
+            failAt(node.sourceStart, "`+` expects two integers or two texts");
         }
         result = left;
         break;
@@ -116,7 +116,7 @@ ValueKind ExpressionTypeChecker::kindOf(ExpressionNodeIndex index)
         const bool integers = left == ValueKind::Integer && right == ValueKind::Integer;
         const bool repetition = (left == ValueKind::Text && right == ValueKind::Integer) || (left == ValueKind::Integer && right == ValueKind::Text);
         if (!integers && !repetition) {
-            fail(node.sourceStart, "`*` expects two integers, or a text and an integer (repetition)");
+            failAt(node.sourceStart, "`*` expects two integers, or a text and an integer (repetition)");
         }
         result = integers ? ValueKind::Integer : ValueKind::Text;
         break;
@@ -141,7 +141,7 @@ ValueKind ExpressionTypeChecker::kindOf(ExpressionNodeIndex index)
     case ExpressionNodeKind::NotEqual: {
         const ValueKind left = kindOf(node.operands[0]);
         if (kindOf(node.operands[1]) != left) {
-            fail(tree.nodes[node.operands[1]].sourceStart, std::format("an equality comparison expects {} on both sides", describeKind(left)));
+            failMismatchedEquality(node.operands[1], left);
         }
         result = ValueKind::Boolean;
         break;
@@ -153,7 +153,7 @@ ValueKind ExpressionTypeChecker::kindOf(ExpressionNodeIndex index)
         const ValueKind left = kindOf(node.operands[0]);
         const ValueKind right = kindOf(node.operands[1]);
         if (left != right || (left != ValueKind::Integer && left != ValueKind::Text)) {
-            fail(node.sourceStart, "an ordering comparison expects two integers or two texts");
+            failAt(node.sourceStart, "an ordering comparison expects two integers or two texts");
         }
         result = ValueKind::Boolean;
         break;
@@ -263,8 +263,33 @@ ValueKind ExpressionTypeChecker::kindOfFunctionCall(const ExpressionNode& call)
 void ExpressionTypeChecker::require(ExpressionNodeIndex operand, ValueKind expected, std::string_view context)
 {
     if (kindOf(operand) != expected) {
-        fail(tree.nodes[operand].sourceStart, std::format("{} expects {}", context, describeKind(expected)));
+        failRequirement(operand, expected, context);
     }
+}
+
+void ExpressionTypeChecker::failRequirement(ExpressionNodeIndex operand, ValueKind expected, std::string_view context) const
+{
+    fail(tree.nodes[operand].sourceStart, std::format("{} expects {}", context, describeKind(expected)));
+}
+
+void ExpressionTypeChecker::failAt(std::size_t at, std::string_view message) const
+{
+    fail(at, std::string(message));
+}
+
+void ExpressionTypeChecker::failNotAList(const ExpressionNode& node) const
+{
+    fail(node.sourceStart, std::format("`{0}` is not a list: declare it with [] (a{{{0}[]}} or (?<{0}[]>...)) to index it", node.variableName));
+}
+
+void ExpressionTypeChecker::failMisplacedListDeclaration(const ExpressionNode& node) const
+{
+    fail(node.sourceStart, std::format("`{0}[]` declares a list: write it alone in a quantifier {{{0}[]}} or in a group name (?<{0}[]>...)", node.variableName));
+}
+
+void ExpressionTypeChecker::failMismatchedEquality(ExpressionNodeIndex rightOperand, ValueKind leftKind) const
+{
+    fail(tree.nodes[rightOperand].sourceStart, std::format("an equality comparison expects {} on both sides", describeKind(leftKind)));
 }
 
 void ExpressionTypeChecker::fail(std::size_t at, std::string message) const

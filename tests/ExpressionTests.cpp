@@ -16,13 +16,13 @@ namespace {
 
 struct Evaluated {
     EvaluationStatus status = EvaluationStatus::Valid;
-    Integer value = 0;
+    BigInteger value;
     std::string text;
 };
 
 struct Environment {
     VariableTable table;
-    std::vector<Integer> integers;
+    std::vector<BigInteger> integers;
     std::vector<std::string_view> texts;
 
     explicit Environment(const std::map<std::string, Integer>& integerVariables = {}, const std::map<std::string, std::string_view>& textVariables = {})
@@ -89,7 +89,7 @@ Evaluated evaluate(std::string_view text, const std::map<std::string, Integer>& 
     return evaluate(text, Environment(variables), ExpectedValue::Integer);
 }
 
-Integer valueOf(std::string_view text, const std::map<std::string, Integer>& variables = {})
+BigInteger valueOf(std::string_view text, const std::map<std::string, Integer>& variables = {})
 {
     const Evaluated evaluated = evaluate(text, variables);
     expectTrue(evaluated.status == EvaluationStatus::Valid, std::format("`{}` should be computable", text));
@@ -100,7 +100,7 @@ bool holds(std::string_view text, const Environment& environment = Environment()
 {
     const Evaluated evaluated = evaluate(text, environment, ExpectedValue::Condition);
     expectTrue(evaluated.status == EvaluationStatus::Valid, std::format("`{}` should be computable", text));
-    return evaluated.value != 0;
+    return !evaluated.value.isZero();
 }
 
 bool holds(std::string_view text, const std::map<std::string, Integer>& variables)
@@ -190,10 +190,12 @@ ALGEX_TEST(Expression, ArithmeticErrorsAreReported)
 {
     expectTrue(evaluate("1 / 0").status == EvaluationStatus::DivisionByZero, "division by zero");
     expectTrue(evaluate("5 % 0").status == EvaluationStatus::DivisionByZero, "modulo by zero");
-    expectTrue(evaluate("2 ^ 63").status == EvaluationStatus::Overflow, "power overflow");
-    expectTrue(evaluate("9223372036854775807 + 1").status == EvaluationStatus::Overflow, "addition overflow");
+    expectTrue(evaluate("2 ^ 65536").status == EvaluationStatus::IntegerTooLarge, "power beyond the integer limit");
+    expectTrue(evaluate("2 ^ 65535 * 2").status == EvaluationStatus::IntegerTooLarge, "product beyond the integer limit");
     expectTrue(evaluate("2 ^ -1").status == EvaluationStatus::NegativeExponent, "negative exponent");
-    expectEqual(valueOf("2 ^ 62"), Integer{4611686018427387904});
+    expectEqual(valueOf("2 ^ 62"), BigInteger(4611686018427387904));
+    expectEqual(valueOf("2 ^ 63").toDecimal(), std::string("9223372036854775808"));
+    expectEqual(valueOf("9223372036854775807 + 1").toDecimal(), std::string("9223372036854775808"));
 }
 
 ALGEX_TEST(Expression, ParseErrorsAreExplicit)
@@ -205,7 +207,8 @@ ALGEX_TEST(Expression, ParseErrorsAreExplicit)
     expectTrue(parseErrorOf("1 + (2 < 3)", false).contains("integer"), "a boolean is rejected in a sum");
     expectTrue(typeErrorOf("n + 1", ExpectedValue::Condition, Environment({{"n", 0}})).contains("condition"), "a condition is expected");
     expectTrue(parseErrorOf("abs(1, 2)", false).contains("arguments"), "arity is checked");
-    expectTrue(parseErrorOf("99999999999999999999", false).contains("too large"), "number too large");
+    expectTrue(parseErrorOf(std::string(20'000, '9'), false).contains("too large"), "number too large");
+    expectTrue(parseErrorOf("99999999999999999999", false).empty(), "a number beyond 64 bits is a literal");
 }
 
 ALGEX_TEST(Expression, AffineDifferenceSolvesForTheUnknown)
@@ -219,7 +222,7 @@ ALGEX_TEST(Expression, AffineDifferenceSolvesForTheUnknown)
     const ExpressionNode& equality = tree->rootNode();
     const auto form = AffineForm::ofDifference(*tree, equality.operands[0], equality.operands[1], table);
     expectTrue(form.has_value(), "affine form");
-    std::vector<Integer> values(3, 0);
+    std::vector<BigInteger> values(3, BigInteger(0));
     values[n] = 3;
     values[m] = 2;
     const AffineSolution solved = form->solveForZero(p, values.data());
@@ -261,7 +264,8 @@ ALGEX_TEST(Expression, TextErrorsAreReported)
 {
     expectTrue(textStatusOf(R"(str(int("12a")))") == EvaluationStatus::NotANumber, "int() of a non-number");
     expectTrue(textStatusOf(R"(str(int("")))") == EvaluationStatus::NotANumber, "int() of an empty text");
-    expectTrue(textStatusOf(R"(str(int("99999999999999999999")))") == EvaluationStatus::Overflow, "int() overflow");
+    expectEqual(textOf(R"(str(int("-099999999999999999999")))", Environment()), std::string("-99999999999999999999"));
+    expectTrue(textStatusOf(std::format(R"(str(int("{}")))", std::string(20'000, '9'))) == EvaluationStatus::IntegerTooLarge, "int() beyond the integer limit");
     expectTrue(textStatusOf(R"("a" * -1)") == EvaluationStatus::NegativeRepetition, "negative repetition");
     expectTrue(textStatusOf(R"("ab" * 99999999999)") == EvaluationStatus::TextTooLong, "repetition beyond the text limit");
 }

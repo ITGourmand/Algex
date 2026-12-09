@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Algex/Base.hpp"
+#include "Algex/BigInteger.hpp"
 #include "Algex/ExpressionSyntax.hpp"
 #include "Algex/VariableTable.hpp"
 
@@ -17,7 +18,7 @@ enum class AffineSolutionKind : unsigned char {
 
 struct AffineSolution {
     AffineSolutionKind kind = AffineSolutionKind::Undetermined;
-    Integer value = 0;
+    BigInteger value;
 };
 
 class AffineForm {
@@ -30,7 +31,7 @@ public:
     static std::optional<AffineForm> ofDifference(const ExpressionTree& tree, ExpressionNodeIndex left, ExpressionNodeIndex right, const VariableTable& variables);
     static std::optional<AffineForm> ofDefinition(VariableIndex defined, const ExpressionTree& tree, const VariableTable& variables);
 
-    [[nodiscard]] AffineSolution solveForZero(VariableIndex unknown, const Integer* variableValues) const;
+    [[nodiscard]] AffineSolution solveForZero(VariableIndex unknown, const BigInteger* variableValues) const;
     [[nodiscard]] const std::vector<Term>& terms() const { return termList; }
     [[nodiscard]] Integer constantTerm() const { return constant; }
     [[nodiscard]] std::optional<AffineForm> negated() const { return scaledBy(-1); }

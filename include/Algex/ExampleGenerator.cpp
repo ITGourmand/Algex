@@ -65,6 +65,9 @@ std::vector<std::string> ExampleGenerator::generate(bool wantMatchingStrings)
         const std::size_t resultsBeforeRound = results.size();
         for (targetLength = 0; targetLength <= options.maximumLength && !finished; ++targetLength) {
             bindings.reset();
+            if (!bindings.settleConstraintsSolvableFromStart()) {
+                continue;
+            }
             output.clear();
             output.reserve(targetLength);
             std::ranges::fill(captureStarts, unsetPosition);
@@ -329,7 +332,7 @@ bool ExampleGenerator::bindCapturedText(VariableIndex variable, std::size_t star
         }
         return bindings.bindText(variable, captured);
     }
-    Integer value = 0;
+    BigInteger value;
     const EvaluationStatus parsed = conversion == CaptureConversion::Hexadecimal
         ? Arithmetic::parseHexadecimal(captured, value)
         : Arithmetic::parseDecimal(captured, conversion == CaptureConversion::SignedDecimal, value);
@@ -337,10 +340,10 @@ bool ExampleGenerator::bindCapturedText(VariableIndex variable, std::size_t star
         return false;
     }
     if (isList) {
-        bindings.append(variable, value);
+        bindings.append(variable, std::move(value));
         return true;
     }
-    return bindings.bind(variable, value);
+    return bindings.bind(variable, std::move(value));
 }
 
 void ExampleGenerator::expandRepetition(NodeIndex index, const Continuation* next)

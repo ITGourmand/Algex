@@ -3,6 +3,7 @@
 #include "Algex/Arithmetic.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace Algex {
 
@@ -27,33 +28,51 @@ std::optional<AffineForm> AffineForm::ofDefinition(VariableIndex defined, const 
     return combine(*expression, definedVariable, -1);
 }
 
-AffineSolution AffineForm::solveForZero(VariableIndex unknown, const Integer* variableValues) const
+AffineSolution AffineForm::solveForZero(VariableIndex unknown, const BigInteger* variableValues) const
 {
     Integer unknownCoefficient = 0;
     Integer knownPart = constant;
+    bool exceedsInteger = false;
     for (const Term& term : termList) {
         if (term.variable == unknown) {
             unknownCoefficient = term.coefficient;
             continue;
         }
+        const BigInteger& value = variableValues[term.variable];
         Integer contribution = 0;
-        if (!Arithmetic::multiplyWithoutOverflow(term.coefficient, variableValues[term.variable], contribution)
+        if (!value.fitsInteger() || !Arithmetic::multiplyWithoutOverflow(term.coefficient, value.integer(), contribution)
             || !Arithmetic::addWithoutOverflow(knownPart, contribution, knownPart)) {
-            return {AffineSolutionKind::Impossible, 0};
+            exceedsInteger = true;
         }
     }
     if (unknownCoefficient == 0) {
-        return {AffineSolutionKind::Undetermined, 0};
+        return {AffineSolutionKind::Undetermined, BigInteger{}};
     }
-    Integer target = 0;
-    if (Arithmetic::negate(knownPart, target) != EvaluationStatus::Valid || target % unknownCoefficient != 0) {
-        return {AffineSolutionKind::Impossible, 0};
+    if (!exceedsInteger && knownPart != std::numeric_limits<Integer>::min()) {
+        if (knownPart % unknownCoefficient != 0) {
+            return {AffineSolutionKind::Impossible, BigInteger{}};
+        }
+        return {AffineSolutionKind::Determined, BigInteger(-knownPart / unknownCoefficient)};
     }
-    Integer solution = 0;
-    if (Arithmetic::floorDivide(target, unknownCoefficient, solution) != EvaluationStatus::Valid) {
-        return {AffineSolutionKind::Impossible, 0};
+    BigInteger wideKnownPart(constant);
+    for (const Term& term : termList) {
+        if (term.variable == unknown) {
+            continue;
+        }
+        const std::optional<BigInteger> contribution = BigInteger::product(BigInteger(term.coefficient), variableValues[term.variable]);
+        std::optional<BigInteger> accumulated = contribution ? BigInteger::sum(wideKnownPart, *contribution) : std::nullopt;
+        if (!accumulated) {
+            return {AffineSolutionKind::Impossible, BigInteger{}};
+        }
+        wideKnownPart = std::move(*accumulated);
     }
-    return {AffineSolutionKind::Determined, solution};
+    BigInteger quotient;
+    BigInteger remainder;
+    BigInteger::divideFloored(wideKnownPart.negated(), BigInteger(unknownCoefficient), &quotient, &remainder);
+    if (!remainder.isZero()) {
+        return {AffineSolutionKind::Impossible, BigInteger{}};
+    }
+    return {AffineSolutionKind::Determined, std::move(quotient)};
 }
 
 std::optional<AffineForm> AffineForm::of(const ExpressionTree& tree, ExpressionNodeIndex index, const VariableTable& variables)
@@ -64,8 +83,11 @@ std::optional<AffineForm> AffineForm::of(const ExpressionTree& tree, ExpressionN
     }
     switch (node.kind) {
     case ExpressionNodeKind::IntegerLiteral: {
+        if (!node.literal.fitsInteger()) {
+            return std::nullopt;
+        }
         AffineForm form;
-        form.constant = node.literal;
+        form.constant = node.literal.integer();
         return form;
     }
     case ExpressionNodeKind::Variable: {
