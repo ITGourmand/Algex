@@ -43,9 +43,9 @@ nb::object stolenOrRaise(PyObject* result)
     return nb::steal(result);
 }
 
-nb::str decodeText(std::string_view utf8)
+nb::str decodeText(std::string_view utf8, const char* errorHandler = "surrogateescape")
 {
-    return nb::borrow<nb::str>(stolenOrRaise(PyUnicode_DecodeUTF8(utf8.data(), static_cast<Py_ssize_t>(utf8.size()), "surrogateescape")));
+    return nb::borrow<nb::str>(stolenOrRaise(PyUnicode_DecodeUTF8(utf8.data(), static_cast<Py_ssize_t>(utf8.size()), errorHandler)));
 }
 
 template <typename Work>
@@ -72,7 +72,13 @@ public:
         Py_ssize_t size = 0;
         const char* data = PyUnicode_AsUTF8AndSize(owner.ptr(), &size);
         if (data == nullptr) {
-            throw nb::python_error();
+            if (!PyErr_ExceptionMatches(PyExc_UnicodeEncodeError)) {
+                throw nb::python_error();
+            }
+            PyErr_Clear();
+            encodedWithSurrogates = stolenOrRaise(PyUnicode_AsEncodedString(owner.ptr(), "utf-8", "surrogatepass"));
+            data = PyBytes_AsString(encodedWithSurrogates.ptr());
+            size = PyBytes_Size(encodedWithSurrogates.ptr());
         }
         content = std::string_view(data, static_cast<std::size_t>(size));
         asciiOnly = size == PyUnicode_GetLength(owner.ptr());
@@ -108,7 +114,7 @@ public:
         if (holdsBytes) {
             return nb::bytes(value.data(), value.size());
         }
-        return decodeText(value);
+        return decodeText(value, encodedWithSurrogates.is_valid() ? "surrogatepass" : "surrogateescape");
     }
 
 private:
@@ -119,6 +125,7 @@ private:
     }
 
     nb::object owner;
+    nb::object encodedWithSurrogates;
     std::string_view content;
     bool holdsBytes = false;
     bool asciiOnly = true;
@@ -128,17 +135,30 @@ private:
 
 using SharedSubject = std::shared_ptr<const Subject>;
 
+nb::object pythonIntegerOf(const Algex::BigInteger& value)
+{
+    if (value.fitsInteger()) {
+        return nb::int_(value.integer());
+    }
+    const std::string hexadecimal = value.toHexadecimal();
+    PyObject* converted = PyLong_FromString(hexadecimal.c_str(), nullptr, 16);
+    if (converted == nullptr) {
+        throw nb::python_error();
+    }
+    return nb::steal(converted);
+}
+
 nb::dict variablesOf(const Algex::Match& match, const Subject& subject)
 {
     nb::dict variables;
     for (const Algex::VariableValue& variable : match.variables()) {
         variables[variable.name.c_str()] = std::visit(Overloaded{
-                                                          [](Algex::Integer value) -> nb::object { return nb::int_(value); },
+                                                          [](const Algex::BigInteger& value) -> nb::object { return pythonIntegerOf(value); },
                                                           [&](const std::string& value) -> nb::object { return subject.decode(value); },
-                                                          [](const std::vector<Algex::Integer>& values) -> nb::object {
+                                                          [](const std::vector<Algex::BigInteger>& values) -> nb::object {
                                                               nb::list elements;
-                                                              for (const Algex::Integer value : values) {
-                                                                  elements.append(nb::int_(value));
+                                                              for (const Algex::BigInteger& value : values) {
+                                                                  elements.append(pythonIntegerOf(value));
                                                               }
                                                               return elements;
                                                           },
@@ -420,27 +440,37 @@ void bindPattern(nb::module_& module)
         .def(
             "fullmatch",
             [](nb::pointer_and_handle<PythonPattern> self, const PythonText& text, std::uint64_t maxBacktracks) -> std::optional<PythonMatch> {
-                const Subject probe(text);
-                auto match = runMatching(probe.bytes().size(), [&] { return self.p->pattern.matchWhole(probe.bytes(), limitsOf(maxBacktracks)); });
-                return match ? wrapped(std::move(match), std::make_shared<const Subject>(text), self.h) : std::nullopt;
+                const auto subject = std::make_shared<const Subject>(text);
+                auto match = runMatching(subject->bytes().size(), [&] { return self.p->pattern.matchWhole(subject->bytes(), limitsOf(maxBacktracks)); });
+                return wrapped(std::move(match), subject, self.h);
             },
             "text"_a, nb::kw_only(), "max_backtracks"_a = 0, nb::sig("def fullmatch(self, text: typing.AnyStr, *, max_backtracks: int = 0) -> Match[typing.AnyStr] | None"),
             "Match the whole text, or return None.")
         .def(
             "search",
             [](nb::pointer_and_handle<PythonPattern> self, const PythonText& text, Py_ssize_t pos, std::uint64_t maxBacktracks) -> std::optional<PythonMatch> {
-                const Subject probe(text);
-                const std::size_t from = probe.toByteOffset(pos);
-                auto match = runMatching(probe.bytes().size(), [&] { return self.p->pattern.findFirst(probe.bytes(), from, limitsOf(maxBacktracks)); });
-                return match ? wrapped(std::move(match), std::make_shared<const Subject>(text), self.h) : std::nullopt;
+                const auto subject = std::make_shared<const Subject>(text);
+                const std::size_t from = subject->toByteOffset(pos);
+                auto match = runMatching(subject->bytes().size(), [&] { return self.p->pattern.findFirst(subject->bytes(), from, limitsOf(maxBacktracks)); });
+                return wrapped(std::move(match), subject, self.h);
             },
             "text"_a, "pos"_a = 0, nb::kw_only(), "max_backtracks"_a = 0, nb::sig("def search(self, text: typing.AnyStr, pos: int = 0, *, max_backtracks: int = 0) -> Match[typing.AnyStr] | None"),
             "Return the leftmost match starting at or after pos, or None.")
         .def(
+            "match",
+            [](nb::pointer_and_handle<PythonPattern> self, const PythonText& text, Py_ssize_t pos, std::uint64_t maxBacktracks) -> std::optional<PythonMatch> {
+                const auto subject = std::make_shared<const Subject>(text);
+                const std::size_t from = subject->toByteOffset(pos);
+                auto match = runMatching(subject->bytes().size(), [&] { return self.p->pattern.matchPrefix(subject->bytes(), from, limitsOf(maxBacktracks)); });
+                return wrapped(std::move(match), subject, self.h);
+            },
+            "text"_a, "pos"_a = 0, nb::kw_only(), "max_backtracks"_a = 0, nb::sig("def match(self, text: typing.AnyStr, pos: int = 0, *, max_backtracks: int = 0) -> Match[typing.AnyStr] | None"),
+            "Match at pos (the start of the text by default), without requiring the rest of the text, or return None.")
+        .def(
             "finditer",
             [](nb::pointer_and_handle<PythonPattern> self, const PythonText& text, Py_ssize_t pos, std::uint64_t maxBacktracks) {
                 const auto subject = std::make_shared<const Subject>(text);
-                return PythonMatchIterator(subject, self.p->pattern.findEach(subject->bytes(), subject->toByteOffset(pos), limitsOf(maxBacktracks)), nb::borrow(self.h));
+                return PythonMatchIterator(subject, self.p->pattern.findEach(subject->bytes(), subject->toByteOffset(pos), limitsOf(maxBacktracks), Algex::EmptyMatchContinuation::SamePositionNonEmpty), nb::borrow(self.h));
             },
             "text"_a, "pos"_a = 0, nb::kw_only(), "max_backtracks"_a = 0,
             nb::sig("def finditer(self, text: typing.AnyStr, pos: int = 0, *, max_backtracks: int = 0) -> collections.abc.Iterator[Match[typing.AnyStr]]"),

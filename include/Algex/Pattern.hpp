@@ -18,18 +18,25 @@ namespace Algex {
 
 struct CompiledPattern;
 
+enum class EmptyMatchContinuation : unsigned char {
+    NextCharacter,
+    SamePositionNonEmpty,
+};
+
 class MatchCursor {
 public:
     [[nodiscard]] std::optional<Match> next();
 
 private:
     friend class Pattern;
-    MatchCursor(std::shared_ptr<const CompiledPattern> compiledPattern, std::string_view text, std::size_t from, MatchLimits limits);
+    MatchCursor(std::shared_ptr<const CompiledPattern> compiledPattern, std::string_view text, std::size_t from, MatchLimits limits, EmptyMatchContinuation emptyMatchContinuation);
 
     std::shared_ptr<const CompiledPattern> compiled;
     std::string_view subject;
     std::size_t position = 0;
+    std::size_t emptyMatchForbiddenAt = unsetPosition;
     MatchLimits limits;
+    EmptyMatchContinuation continuation = EmptyMatchContinuation::NextCharacter;
     bool started = false;
 };
 
@@ -40,9 +47,10 @@ public:
     [[nodiscard]] bool matchesWhole(std::string_view text, MatchLimits limits = {}) const;
     [[nodiscard]] bool containsMatch(std::string_view text, MatchLimits limits = {}) const;
     [[nodiscard]] std::optional<Match> matchWhole(std::string_view text, MatchLimits limits = {}) const;
+    [[nodiscard]] std::optional<Match> matchPrefix(std::string_view text, std::size_t from = 0, MatchLimits limits = {}) const;
     [[nodiscard]] std::optional<Match> findFirst(std::string_view text, std::size_t from = 0, MatchLimits limits = {}) const;
-    [[nodiscard]] std::vector<Match> findAll(std::string_view text, MatchLimits limits = {}) const;
-    [[nodiscard]] MatchCursor findEach(std::string_view text, std::size_t from = 0, MatchLimits limits = {}) const;
+    [[nodiscard]] std::vector<Match> findAll(std::string_view text, MatchLimits limits = {}, EmptyMatchContinuation continuation = EmptyMatchContinuation::NextCharacter) const;
+    [[nodiscard]] MatchCursor findEach(std::string_view text, std::size_t from = 0, MatchLimits limits = {}, EmptyMatchContinuation continuation = EmptyMatchContinuation::NextCharacter) const;
 
     [[nodiscard]] Explanation explain(std::string_view text, MatchLimits limits = {}) const;
     [[nodiscard]] std::vector<std::string> generateExamples(GenerationOptions options = {}) const;

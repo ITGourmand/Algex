@@ -15,5 +15,18 @@
   only a prefilter and the engine decides (with its memo, in polynomial time for a pure regex).
 - A DFA can need exponentially many states (`(a|b)*a(a|b){14}`): the cache is then cleared, and after too many
   clearings in one call the engine takes over.
-- An algebraic pattern **that fails** with a non-linear condition can take quadratic work;
-  `MatchLimits::maximumBacktracks` bounds that cost.
+- The memo that keeps a pure regex polynomial cannot be used once variables are involved: an algebraic pattern
+  **that fails** with a non-linear condition can take quadratic work, and a loop whose iterations can split the
+  same text in many ways explodes like `(a|a)*` in a classic engine. `(?:a{c[]})*b` with `sum(c) == 3` tries every
+  composition of the run of `a` (2²⁹ of them for 30 letters) before giving up on a start. The command line stops
+  after 10,000,000 backtracks per line; the libraries have no limit unless you set one (`MatchLimits::maximumBacktracks`,
+  `max_backtracks=` in Python, `maxBacktracks` in JavaScript). Separate the iterations (`(?:a{c[]};)*`) when you can.
+- **Integers** are exact up to 65,536 bits (about 19,700 decimal digits); `isPrime` accepts 4,096 bits. Reading
+  or computing a larger number makes the path fail, and `--explain` says so. Converting a number of thousands of
+  digits costs time quadratic in its length: a search that must try such a number at many start positions slows
+  down accordingly (about 30 ms for a failing search over two 1,000-digit numbers).
+- **Nesting**: 250 levels of groups in a pattern; 100 levels of parentheses and 1,000 levels of operations in a
+  condition. The deepest accepted pattern or condition fits in the 512 KiB stack of a secondary thread on macOS.
+- **Case**: `(?i)` follows the simple case folding of Unicode, as ECMAScript does: `(?i)i` does not match `İ`, nor
+  `(?i)ı` match `I` (Python's `re` adds these). `upper` and `lower` keep a character whose full mapping has several
+  characters: `lower("İ")` stays `İ` and `upper("ᾳ")` stays `ᾳ`, where the simple Unicode mappings give `i` and `ᾼ`.

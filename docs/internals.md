@@ -16,15 +16,16 @@ condition ─▶ ExpressionParser ─▶ CompiledExpression (stack) + AffineForm
 | `LiteralScanner` | search of a literal from its rarest byte (both cases when the literal ignores case), with a cursor kept across calls |
 | `ExpressionSyntax` | parser of expressions (integers, conditions, texts), function signatures |
 | `ExpressionTypeChecker` | typing of every expression once the kind of each variable is known |
-| `CompiledExpression` | expression compiled to a stack program, short-circuit, checked arithmetic; an integer-only stack when no text is involved |
-| `Arithmetic` | checked operations, division and modulo rounding towards −∞, power, Miller-Rabin |
+| `BigInteger` | exact integer up to 65,536 bits: an `int64_t` while it fits, 32-bit limbs beyond (schoolbook product, Knuth division, Baillie–PSW primality) |
+| `CompiledExpression` | expression compiled to a stack program, short-circuit; run on 64-bit integers first, run again on `BigInteger` when a value or a result leaves 64 bits; an integer-only stack when no text is involved |
+| `Arithmetic` | checked operations, division and modulo rounding towards −∞, power, Miller-Rabin, on 64-bit and big integers |
 | `AffineForm` | `Σ aᵢ·xᵢ + b` form of an equality, to solve for the last unknown |
-| `PatternSyntax` | parser of the pattern (regex + extensions), error messages with positions |
+| `PatternSyntax` | parser of the pattern (regex + extensions), error messages with positions; recursive with small frames, 250 nesting levels at most |
 | `VariableTable`, `ConstraintCatalog` | count, captured and hidden variables, constraints and their dependency index |
 | `VariableBindings` | integer and text values, list appends and pops, constraint activation, propagation, undo journal |
 | `ProgramCompiler` | bytecode generation, analyses (lengths, first bytes, prefix, required literal), safe rewrites |
 | `Program` | instruction set, disassembler |
-| `BacktrackingMachine` | iterative execution (no C++ recursion), choice points, call frames, memoization, choice between engine and automaton |
+| `BacktrackingMachine` | iterative execution (no C++ recursion), choice points, call frames, memoization, choice between engine and automaton; a long numeric capture is converted once per start and updated digit by digit when backtracking shortens it |
 | `ContextualMemo` | failure memo for states inside loops: (instruction, position, loop counters, progress bits) |
 | `Nfa` | Thompson automaton of the pattern, forward and reversed; exact for a pure regex, a relaxed superset otherwise; a code point class becomes a minimal UTF-8 automaton |
 | `LazyDfa` | deterministic automaton built on demand from the NFA (byte classes, bounded cache) |

@@ -35,11 +35,12 @@ private:
     ExpressionTypeChecker(ExpressionTree& tree, const VariableKindLookup& lookup);
 
     ValueKind kindOf(ExpressionNodeIndex index);
-    ValueKind kindOfFunctionCall(const ExpressionNode& call);
-    std::optional<ValueKind> kindOfListAggregate(const ExpressionNode& call);
+    [[gnu::noinline]] ValueKind kindOfFunctionCall(const ExpressionNode& call);
+    [[gnu::noinline]] std::optional<ValueKind> kindOfListAggregate(const ExpressionNode& call);
     VariableTyping typingOf(const ExpressionNode& variable) const;
     void require(ExpressionNodeIndex operand, ValueKind expected, std::string_view context);
-    [[noreturn]] void fail(std::size_t at, std::string message) const;
+    [[noreturn, gnu::noinline, gnu::cold]] void failRequirement(ExpressionNodeIndex operand, ValueKind expected, std::string_view context) const;
+    [[noreturn, gnu::noinline, gnu::cold]] void fail(std::size_t at, std::string message) const;
 
     ExpressionTree& tree;
     const VariableKindLookup& lookup;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Algex/Base.hpp"
+#include "Algex/BigInteger.hpp"
 #include "Algex/CompileError.hpp"
 
 #include <expected>
@@ -73,7 +74,7 @@ struct ExpressionNode {
     ExpressionNodeKind kind = ExpressionNodeKind::IntegerLiteral;
     ValueKind valueKind = ValueKind::Unknown;
     ExpressionFunction function = ExpressionFunction::Minimum;
-    Integer literal = 0;
+    BigInteger literal;
     std::string variableName;
     std::string textLiteral;
     std::vector<ExpressionNodeIndex> operands;
@@ -128,12 +129,25 @@ private:
     ExpressionNodeIndex parseSignedFactor();
     ExpressionNodeIndex parsePower();
     ExpressionNodeIndex parsePrimary();
+    [[gnu::noinline]] ExpressionNodeIndex parseNamedPrimary();
     ExpressionNodeIndex parseFunctionCall(std::string_view name, std::size_t nameStart);
     ExpressionNodeIndex parseListAccess(std::string_view name, std::size_t nameStart);
-    ExpressionNodeIndex parseNumber();
-    ExpressionNodeIndex parseTextLiteral();
+    [[gnu::noinline]] ExpressionNodeIndex parseNumber();
+    [[gnu::noinline]] ExpressionNodeIndex parseTextLiteral();
 
-    ExpressionNodeIndex addNode(ExpressionNode node);
+    class NestingLevel {
+    public:
+        explicit NestingLevel(ExpressionParser& parser);
+        ~NestingLevel() { --parser.nesting; }
+        NestingLevel(const NestingLevel&) = delete;
+        NestingLevel& operator=(const NestingLevel&) = delete;
+
+    private:
+        ExpressionParser& parser;
+    };
+
+    [[gnu::noinline]] ExpressionNodeIndex addNode(ExpressionNode node);
+    [[noreturn, gnu::noinline, gnu::cold]] void failOutOfLine(std::size_t at, std::string message) const;
     ExpressionNodeIndex combine(ExpressionNodeKind kind, ExpressionNodeIndex left, ExpressionNodeIndex right);
     ExpressionNodeIndex wrap(ExpressionNodeKind kind, ExpressionNodeIndex operand, std::size_t start);
 
@@ -143,12 +157,14 @@ private:
     bool consumeSymbol(std::string_view symbol);
     bool consumeKeyword(std::string_view keyword);
     [[nodiscard]] std::string_view peekIdentifier() const;
-    [[noreturn]] void fail(std::size_t at, std::string message) const;
+    [[noreturn, gnu::noinline, gnu::cold]] void fail(std::size_t at, std::string message) const;
 
     std::string_view text;
     std::size_t position;
     ErrorSource source;
     ExpressionTree tree;
+    std::vector<std::size_t> nodeDepths;
+    std::size_t nesting = 0;
 };
 
 }

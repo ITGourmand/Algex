@@ -27,7 +27,7 @@ std::optional<VariableMap> wholeMatchVariables(std::string_view pattern, std::st
     VariableMap variables;
     for (const VariableValue& variable : match->variables()) {
         if (!variable.holdsText()) {
-            variables[variable.name] = variable.integer();
+            variables[variable.name] = variable.integer().saturatedInteger();
         }
     }
     return variables;

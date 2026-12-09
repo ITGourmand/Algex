@@ -61,7 +61,7 @@ CountWindow Program::resolveVariableCountWindow(const CountSpecification& count,
 {
     CountWindow window{count.constantMinimum, count.constantMaximum};
     if (count.countVariable != noVariable && (boundVariables & maskOf(count.countVariable)) != 0) {
-        const Integer value = values.integers[count.countVariable];
+        const Integer value = values.integers[count.countVariable].saturatedInteger();
         window.minimum = std::max(window.minimum, value);
         window.maximum = std::min(window.maximum, value);
         return window;
@@ -86,9 +86,9 @@ CountWindow Program::resolveVariableCountWindow(const CountSpecification& count,
             return;
         }
         if (isMinimum) {
-            window.minimum = std::max(window.minimum, evaluated.value);
+            window.minimum = std::max(window.minimum, evaluated.value.saturatedInteger());
         } else {
-            window.maximum = std::min(window.maximum, evaluated.value);
+            window.maximum = std::min(window.maximum, evaluated.value.saturatedInteger());
         }
     };
     narrow(count.minimumExpression, true);

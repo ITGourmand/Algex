@@ -4,6 +4,8 @@
 
 #include <expected>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -96,6 +98,12 @@ private:
     [[nodiscard]] std::optional<std::size_t> maximumLengthOf(NodeIndex index) const;
     [[nodiscard]] FirstBytes firstBytesOf(NodeIndex index) const;
     [[nodiscard]] LiteralFacts literalFactsOf(NodeIndex index) const;
+    [[nodiscard]] static LiteralFacts exactLiteralFacts(std::string text, bool ignoresCase = false);
+    [[gnu::noinline]] LiteralFacts leafLiteralFactsOf(const PatternNode& node) const;
+    [[gnu::noinline]] LiteralFacts lookAroundLiteralFactsOf(const PatternNode& node) const;
+    [[gnu::noinline]] LiteralFacts sequenceLiteralFactsOf(const PatternNode& node) const;
+    [[gnu::noinline]] LiteralFacts alternationLiteralFactsOf(const PatternNode& node) const;
+    [[gnu::noinline]] LiteralFacts repetitionLiteralFactsOf(const PatternNode& node) const;
     [[nodiscard]] static LiteralFacts foldedFacts(LiteralFacts facts);
     [[nodiscard]] std::optional<InnerLiteral> innerLiteralOf(const std::vector<NodeIndex>& elements) const;
     void flattenLeadingElements(NodeIndex index, std::vector<NodeIndex>& elements) const;
@@ -108,6 +116,7 @@ private:
     CompiledPattern& output;
     const PatternSyntax& syntax;
     Program& program;
+    std::unordered_map<std::string, std::uint32_t> literalIndices;
     std::vector<std::pair<NodeIndex, bool>> reachableNodes;
     std::vector<std::uint8_t> instructionIsMemoUnsafe;
     std::uint32_t memoUnsafeDepth = 0;

@@ -57,15 +57,15 @@ public:
         return *this;
     }
 
-    JsonWriter& integer(Algex::Integer value)
+    JsonWriter& integer(const Algex::BigInteger& value)
     {
         separate();
-        if (value > largestExactJavaScriptInteger || value < -largestExactJavaScriptInteger) {
+        if (!value.fitsInteger() || value.integer() > largestExactJavaScriptInteger || value.integer() < -largestExactJavaScriptInteger) {
             output += "{\"bigint\":\"";
-            appendDecimal(value);
+            value.appendDecimal(output);
             output += "\"}";
         } else {
-            appendDecimal(value);
+            value.appendDecimal(output);
         }
         return *this;
     }
@@ -225,7 +225,7 @@ void writeVariables(JsonWriter& json, const std::vector<Algex::VariableValue>& v
             json.text(variable.text());
         } else if (variable.holdsIntegerList()) {
             json.beginArray();
-            for (const Algex::Integer value : variable.integerList()) {
+            for (const Algex::BigInteger& value : variable.integerList()) {
                 json.integer(value);
             }
             json.endArray();

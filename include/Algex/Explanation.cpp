@@ -13,8 +13,26 @@ namespace {
 
 constexpr std::size_t contextRadius = 30;
 
+std::string abbreviatedNumber(std::string_view digits)
+{
+    constexpr std::size_t keptOnEachSide = 12;
+    if (digits.size() <= 3 * keptOnEachSide) {
+        return std::string(digits);
+    }
+    const std::size_t digitCount = digits.size() - (digits.starts_with('-') || digits.starts_with('+') ? 1 : 0);
+    return std::format("{}…{} ({} digits)", digits.substr(0, keptOnEachSide), digits.substr(digits.size() - keptOnEachSide), digitCount);
+}
+
+std::string abbreviatedNumber(const BigInteger& value)
+{
+    return abbreviatedNumber(value.toDecimal());
+}
+
 std::string countOf(Integer count, std::string_view singular, std::string_view plural)
 {
+    if (count == unboundedCount) {
+        return std::format("more than 9,223,372,036,854,775,806 {}", plural);
+    }
     return std::format("{} {}", count, count > 1 ? plural : singular);
 }
 
@@ -69,7 +87,10 @@ private:
                 expectedBy(instruction),
                 countOf(record.availableCount, "available", "available"));
         case FailureKind::RepetitionCountUnreachable:
-            return std::format("{}: the required repetition count ({}) cannot be reached", fragmentAt(record.pc), record.requiredCount);
+            if (record.availableCount < 0) {
+                return std::format("{}: the repetition count would be negative ({})", fragmentAt(record.pc), record.availableCount);
+            }
+            return std::format("{}: at least {} and at most {} repetitions, which is impossible", fragmentAt(record.pc), record.requiredCount, record.availableCount);
         case FailureKind::AnchorNotSatisfied:
             return std::format("{}: {}", fragmentAt(record.pc), describeAnchorExpectation(static_cast<AnchorKind>(instruction.mode)));
         case FailureKind::BackReferenceMismatch:
@@ -141,8 +162,8 @@ private:
     [[nodiscard]] std::string describeUnreadableNumber(const FailureRecord& record, const Instruction& instruction) const
     {
         const std::string read = quoteForDisplay(truncatedForDisplay(record.observedText));
-        if (record.status == EvaluationStatus::Overflow) {
-            return std::format("{} read {}, too large for a 64-bit integer", fragmentAt(record.pc), read);
+        if (record.status == EvaluationStatus::IntegerTooLarge) {
+            return std::format("{} read {}, an {}", fragmentAt(record.pc), read, Arithmetic::describe(record.status));
         }
         const std::string_view expected = describeConversion(static_cast<CaptureConversion>(instruction.mode));
         return std::format("{} read {}, which is not {} {}", fragmentAt(record.pc), read, expected.starts_with('i') ? "an" : "a", expected);
@@ -152,12 +173,12 @@ private:
     {
         const std::string& name = pattern.variables.nameOf(record.variable);
         const bool holdsText = pattern.variables.holdsText(record.variable);
-        const std::string read = holdsText ? quoteForDisplay(truncatedForDisplay(record.observedText)) : record.observedText;
+        const std::string read = holdsText ? quoteForDisplay(truncatedForDisplay(record.observedText)) : abbreviatedNumber(record.observedText);
         const auto known = std::ranges::find(record.variables, record.variable, &VariableSnapshot::variable);
         if (known == record.variables.end()) {
             return std::format("{} read {}, which differs from {}", fragmentAt(record.pc), read, name);
         }
-        const std::string value = holdsText ? quoteForDisplay(truncatedForDisplay(known->text)) : std::to_string(known->value);
+        const std::string value = holdsText ? quoteForDisplay(truncatedForDisplay(known->text)) : abbreviatedNumber(known->value);
         const std::string origin = known->deducedBy != noConstraint ? std::format(" (deduced from {})", constraintLabel(known->deducedBy)) : std::string(" already");
         return std::format("{} read {}, but {} = {}{}", fragmentAt(record.pc), read, name, value, origin);
     }
@@ -184,8 +205,8 @@ private:
         if (shown < snapshot.listSize) {
             elements = "…";
         }
-        for (const Integer element : snapshot.integerListTail) {
-            elements += std::format("{}{}", elements.empty() ? "" : ", ", element);
+        for (const BigInteger& element : snapshot.integerListTail) {
+            elements += std::format("{}{}", elements.empty() ? "" : ", ", abbreviatedNumber(element));
         }
         for (const std::string& element : snapshot.textListTail) {
             elements += std::format("{}{}", elements.empty() ? "" : ", ", quoteForDisplay(truncatedForDisplay(element)));
@@ -272,7 +293,7 @@ private:
             return std::format("{} would force {} = {}, but variables are natural numbers (≥ 0)",
                 constraintLabel(failure.constraint),
                 pattern.variables.nameOf(failure.deducedVariable),
-                failure.deducedValue);
+                abbreviatedNumber(failure.deducedValue));
         }
         return "a condition failed";
     }
@@ -294,11 +315,11 @@ private:
             if (pattern.variables.isList(snapshot.variable)) {
                 line = std::format("{} = {}", name, describeListTail(snapshot));
             } else if (pattern.variables.isHidden(snapshot.variable)) {
-                line = std::format("`{}` repeated {} times", name, snapshot.value);
+                line = std::format("`{}` repeated {} times", name, abbreviatedNumber(snapshot.value));
             } else if (pattern.variables.holdsText(snapshot.variable)) {
                 line = std::format("{} = {}", name, quoteForDisplay(truncatedForDisplay(snapshot.text)));
             } else {
-                line = std::format("{} = {}", name, snapshot.value);
+                line = std::format("{} = {}", name, abbreviatedNumber(snapshot.value));
             }
             if (snapshot.deducedBy != noConstraint) {
                 line += std::format(" (deduced from {})", constraintLabel(snapshot.deducedBy));

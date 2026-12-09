@@ -263,8 +263,13 @@ ValueKind ExpressionTypeChecker::kindOfFunctionCall(const ExpressionNode& call)
 void ExpressionTypeChecker::require(ExpressionNodeIndex operand, ValueKind expected, std::string_view context)
 {
     if (kindOf(operand) != expected) {
-        fail(tree.nodes[operand].sourceStart, std::format("{} expects {}", context, describeKind(expected)));
+        failRequirement(operand, expected, context);
     }
+}
+
+void ExpressionTypeChecker::failRequirement(ExpressionNodeIndex operand, ValueKind expected, std::string_view context) const
+{
+    fail(tree.nodes[operand].sourceStart, std::format("{} expects {}", context, describeKind(expected)));
 }
 
 void ExpressionTypeChecker::fail(std::size_t at, std::string message) const

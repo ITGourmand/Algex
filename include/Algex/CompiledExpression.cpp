@@ -37,16 +37,62 @@ private:
 thread_local TextScratch textScratch;
 
 template <typename Element>
-EvaluationStatus elementAt(const std::vector<Element>& list, Integer index, Element& element)
+const Element* elementAt(const std::vector<Element>& list, Integer index)
 {
     const auto size = static_cast<Integer>(list.size());
     const Integer position = index < 0 ? size + index : index;
     if (position < 0 || position >= size) {
-        return EvaluationStatus::IndexOutOfRange;
+        return nullptr;
     }
-    element = list[static_cast<std::size_t>(position)];
-    return EvaluationStatus::Valid;
+    return &list[static_cast<std::size_t>(position)];
 }
+
+bool load(const BigInteger& stored, Integer& target)
+{
+    if (!stored.fitsInteger()) {
+        return false;
+    }
+    target = stored.integer();
+    return true;
+}
+
+bool load(const BigInteger& stored, BigInteger& target)
+{
+    target = stored;
+    return true;
+}
+
+bool isZero(Integer value)
+{
+    return value == 0;
+}
+
+bool isZero(const BigInteger& value)
+{
+    return value.isZero();
+}
+
+bool isNegative(Integer value)
+{
+    return value < 0;
+}
+
+bool isNegative(const BigInteger& value)
+{
+    return value.isNegative();
+}
+
+Integer saturated(Integer value)
+{
+    return value;
+}
+
+Integer saturated(const BigInteger& value)
+{
+    return value.saturatedInteger();
+}
+
+constexpr EvaluationStatus needsWideIntegers = EvaluationStatus::Overflow;
 
 bool fitsTextLimit(std::size_t length)
 {
@@ -252,7 +298,12 @@ struct CompiledExpression::Emitter {
         switch (node.kind) {
         case ExpressionNodeKind::IntegerLiteral:
         case ExpressionNodeKind::BooleanLiteral:
-            append(Opcode::PushConstant, 0, node.literal, +1, node.sourceStart);
+            if (!node.literal.fitsInteger()) {
+                output.wideConstants.push_back(node.literal);
+                append(Opcode::PushWideConstant, static_cast<std::uint32_t>(output.wideConstants.size() - 1), 0, +1, node.sourceStart);
+                return;
+            }
+            append(Opcode::PushConstant, 0, node.literal.integer(), +1, node.sourceStart);
             return;
         case ExpressionNodeKind::TextLiteral:
             output.textConstants.push_back(node.textLiteral);
@@ -358,14 +409,37 @@ std::expected<CompiledExpression, CompileError> CompiledExpression::compile(cons
 
 EvaluationResult CompiledExpression::evaluate(VariableValues values) const
 {
+    EvaluationResult result;
     if (!usesText) {
-        Integer outcome = 0;
-        const EvaluationStatus status = execute(values, outcome);
-        return EvaluationResult{status, status == EvaluationStatus::Valid ? outcome : 0};
+        Integer narrowOutcome = 0;
+        result.status = execute(values, narrowOutcome);
+        if (result.status != needsWideIntegers) {
+            if (result.isValid()) {
+                result.value = narrowOutcome;
+            }
+            return result;
+        }
+        BigInteger wideOutcome;
+        result.status = execute(values, wideOutcome);
+        if (result.isValid()) {
+            result.value = std::move(wideOutcome);
+        }
+        return result;
     }
-    TextAwareValue outcome;
-    const EvaluationStatus status = execute(values, outcome);
-    return EvaluationResult{status, status == EvaluationStatus::Valid ? outcome.integer : 0};
+    TextAwareValue<Integer> narrowOutcome;
+    result.status = execute(values, narrowOutcome);
+    if (result.status != needsWideIntegers) {
+        if (result.isValid()) {
+            result.value = narrowOutcome.integer;
+        }
+        return result;
+    }
+    TextAwareValue<BigInteger> wideOutcome;
+    result.status = execute(values, wideOutcome);
+    if (result.isValid()) {
+        result.value = std::move(wideOutcome.integer);
+    }
+    return result;
 }
 
 EvaluationStatus CompiledExpression::evaluateText(VariableValues values, std::string& text) const
@@ -378,10 +452,18 @@ EvaluationStatus CompiledExpression::evaluateText(VariableValues values, std::st
         }
         return evaluated.status;
     }
-    TextAwareValue outcome;
-    const EvaluationStatus status = execute(values, outcome);
+    TextAwareValue<Integer> narrowOutcome;
+    EvaluationStatus status = execute(values, narrowOutcome);
+    if (status == needsWideIntegers) {
+        TextAwareValue<BigInteger> wideOutcome;
+        status = execute(values, wideOutcome);
+        if (status == EvaluationStatus::Valid) {
+            text.assign(wideOutcome.text);
+        }
+        return status;
+    }
     if (status == EvaluationStatus::Valid) {
-        text.assign(outcome.text);
+        text.assign(narrowOutcome.text);
     }
     return status;
 }
@@ -389,8 +471,10 @@ EvaluationStatus CompiledExpression::evaluateText(VariableValues values, std::st
 template <typename StackValue>
 EvaluationStatus CompiledExpression::execute(VariableValues values, StackValue& outcome) const
 {
-    constexpr bool textAware = std::is_same_v<StackValue, TextAwareValue>;
-    const auto integerOf = [](StackValue& value) -> Integer& {
+    constexpr bool textAware = std::is_same_v<StackValue, TextAwareValue<Integer>> || std::is_same_v<StackValue, TextAwareValue<BigInteger>>;
+    using Number = std::conditional_t<std::is_same_v<StackValue, Integer> || std::is_same_v<StackValue, TextAwareValue<Integer>>, Integer, BigInteger>;
+    constexpr bool narrow = std::is_same_v<Number, Integer>;
+    const auto integerOf = [](StackValue& value) -> Number& {
         if constexpr (textAware) {
             return value.integer;
         } else {
@@ -410,26 +494,35 @@ EvaluationStatus CompiledExpression::execute(VariableValues values, StackValue& 
         case Opcode::PushConstant:
             integerOf(stack[top++]) = step.constant;
             break;
+        case Opcode::PushWideConstant:
+            if constexpr (narrow) {
+                return needsWideIntegers;
+            } else {
+                integerOf(stack[top++]) = wideConstants[step.operand];
+            }
+            break;
         case Opcode::PushVariable:
-            integerOf(stack[top++]) = values.integers[step.operand];
+            if (!load(values.integers[step.operand], integerOf(stack[top++]))) {
+                return needsWideIntegers;
+            }
             break;
         case Opcode::Negate:
             status = Arithmetic::negate(integerOf(stack[top - 1]), integerOf(stack[top - 1]));
             break;
         case Opcode::Not:
-            integerOf(stack[top - 1]) = integerOf(stack[top - 1]) == 0 ? 1 : 0;
+            integerOf(stack[top - 1]) = isZero(integerOf(stack[top - 1])) ? 1 : 0;
             break;
         case Opcode::Add:
             --top;
-            status = Arithmetic::addWithoutOverflow(integerOf(stack[top - 1]), integerOf(stack[top]), integerOf(stack[top - 1])) ? EvaluationStatus::Valid : EvaluationStatus::Overflow;
+            status = Arithmetic::add(integerOf(stack[top - 1]), integerOf(stack[top]), integerOf(stack[top - 1]));
             break;
         case Opcode::Subtract:
             --top;
-            status = Arithmetic::subtractWithoutOverflow(integerOf(stack[top - 1]), integerOf(stack[top]), integerOf(stack[top - 1])) ? EvaluationStatus::Valid : EvaluationStatus::Overflow;
+            status = Arithmetic::subtract(integerOf(stack[top - 1]), integerOf(stack[top]), integerOf(stack[top - 1]));
             break;
         case Opcode::Multiply:
             --top;
-            status = Arithmetic::multiplyWithoutOverflow(integerOf(stack[top - 1]), integerOf(stack[top]), integerOf(stack[top - 1])) ? EvaluationStatus::Valid : EvaluationStatus::Overflow;
+            status = Arithmetic::multiply(integerOf(stack[top - 1]), integerOf(stack[top]), integerOf(stack[top - 1]));
             break;
         case Opcode::Divide:
             --top;
@@ -445,37 +538,37 @@ EvaluationStatus CompiledExpression::execute(VariableValues values, StackValue& 
             break;
         case Opcode::Equal:
             --top;
-            integerOf(stack[top - 1]) = integerOf(stack[top - 1]) == integerOf(stack[top]);
+            integerOf(stack[top - 1]) = static_cast<Integer>(integerOf(stack[top - 1]) == integerOf(stack[top]));
             break;
         case Opcode::NotEqual:
             --top;
-            integerOf(stack[top - 1]) = integerOf(stack[top - 1]) != integerOf(stack[top]);
+            integerOf(stack[top - 1]) = static_cast<Integer>(integerOf(stack[top - 1]) != integerOf(stack[top]));
             break;
         case Opcode::Less:
             --top;
-            integerOf(stack[top - 1]) = integerOf(stack[top - 1]) < integerOf(stack[top]);
+            integerOf(stack[top - 1]) = static_cast<Integer>(integerOf(stack[top - 1]) < integerOf(stack[top]));
             break;
         case Opcode::LessOrEqual:
             --top;
-            integerOf(stack[top - 1]) = integerOf(stack[top - 1]) <= integerOf(stack[top]);
+            integerOf(stack[top - 1]) = static_cast<Integer>(integerOf(stack[top - 1]) <= integerOf(stack[top]));
             break;
         case Opcode::Greater:
             --top;
-            integerOf(stack[top - 1]) = integerOf(stack[top - 1]) > integerOf(stack[top]);
+            integerOf(stack[top - 1]) = static_cast<Integer>(integerOf(stack[top - 1]) > integerOf(stack[top]));
             break;
         case Opcode::GreaterOrEqual:
             --top;
-            integerOf(stack[top - 1]) = integerOf(stack[top - 1]) >= integerOf(stack[top]);
+            integerOf(stack[top - 1]) = static_cast<Integer>(integerOf(stack[top - 1]) >= integerOf(stack[top]));
             break;
         case Opcode::JumpIfFalseOrPop:
-            if (integerOf(stack[top - 1]) == 0) {
+            if (isZero(integerOf(stack[top - 1]))) {
                 index = step.operand - 1;
             } else {
                 --top;
             }
             break;
         case Opcode::JumpIfTrueOrPop:
-            if (integerOf(stack[top - 1]) != 0) {
+            if (!isZero(integerOf(stack[top - 1]))) {
                 index = step.operand - 1;
             } else {
                 --top;
@@ -484,12 +577,17 @@ EvaluationStatus CompiledExpression::execute(VariableValues values, StackValue& 
         case Opcode::Minimum:
         case Opcode::Maximum: {
             top -= step.operand;
-            Integer chosen = integerOf(stack[top]);
+            std::size_t chosen = top;
             for (std::size_t argument = 1; argument < step.operand; ++argument) {
-                const Integer candidate = integerOf(stack[top + argument]);
-                chosen = step.opcode == Opcode::Minimum ? std::min(chosen, candidate) : std::max(chosen, candidate);
+                const Number& candidate = integerOf(stack[top + argument]);
+                if (step.opcode == Opcode::Minimum ? candidate < integerOf(stack[chosen]) : integerOf(stack[chosen]) < candidate) {
+                    chosen = top + argument;
+                }
             }
-            integerOf(stack[top++]) = chosen;
+            if (chosen != top) {
+                integerOf(stack[top]) = std::move(integerOf(stack[chosen]));
+            }
+            ++top;
             break;
         }
         case Opcode::Absolute:
@@ -497,49 +595,64 @@ EvaluationStatus CompiledExpression::execute(VariableValues values, StackValue& 
             break;
         case Opcode::GreatestCommonDivisor: {
             top -= step.operand;
-            Integer accumulated = integerOf(stack[top]);
             for (std::size_t argument = 1; argument < step.operand && status == EvaluationStatus::Valid; ++argument) {
-                status = Arithmetic::greatestCommonDivisor(accumulated, integerOf(stack[top + argument]), accumulated);
+                status = Arithmetic::greatestCommonDivisor(integerOf(stack[top]), integerOf(stack[top + argument]), integerOf(stack[top]));
             }
-            integerOf(stack[top++]) = accumulated;
+            ++top;
             break;
         }
         case Opcode::IsPrime:
-            integerOf(stack[top - 1]) = Arithmetic::isPrime(integerOf(stack[top - 1])) ? 1 : 0;
+            status = Arithmetic::testPrimality(integerOf(stack[top - 1]), integerOf(stack[top - 1]));
             break;
         case Opcode::PushLastElement: {
-            const std::vector<Integer>& list = values.integerLists[step.operand];
+            const std::vector<BigInteger>& list = values.integerLists[step.operand];
             if (list.empty()) {
                 return EvaluationStatus::EmptyList;
             }
-            integerOf(stack[top++]) = list.back();
+            if (!load(list.back(), integerOf(stack[top++]))) {
+                return needsWideIntegers;
+            }
             break;
         }
-        case Opcode::ListElementAt:
-            status = elementAt(values.integerLists[step.operand], integerOf(stack[top - 1]), integerOf(stack[top - 1]));
+        case Opcode::ListElementAt: {
+            const BigInteger* element = elementAt(values.integerLists[step.operand], saturated(integerOf(stack[top - 1])));
+            if (element == nullptr) {
+                return EvaluationStatus::IndexOutOfRange;
+            }
+            if (!load(*element, integerOf(stack[top - 1]))) {
+                return needsWideIntegers;
+            }
             break;
+        }
         case Opcode::ListCount: {
             const std::size_t size = step.constant != 0 ? values.textLists[step.operand].size() : values.integerLists[step.operand].size();
             integerOf(stack[top++]) = static_cast<Integer>(size);
             break;
         }
         case Opcode::ListSum: {
-            Integer total = 0;
-            for (const Integer element : values.integerLists[step.operand]) {
-                if (!Arithmetic::addWithoutOverflow(total, element, total)) {
-                    return EvaluationStatus::Overflow;
+            Number& total = integerOf(stack[top++]);
+            total = 0;
+            for (const BigInteger& element : values.integerLists[step.operand]) {
+                if constexpr (narrow) {
+                    if (!element.fitsInteger() || !Arithmetic::addWithoutOverflow(total, element.integer(), total)) {
+                        return needsWideIntegers;
+                    }
+                } else if (const EvaluationStatus added = Arithmetic::add(total, element, total); added != EvaluationStatus::Valid) {
+                    return added;
                 }
             }
-            integerOf(stack[top++]) = total;
             break;
         }
         case Opcode::ListMinimum:
         case Opcode::ListMaximum: {
-            const std::vector<Integer>& list = values.integerLists[step.operand];
+            const std::vector<BigInteger>& list = values.integerLists[step.operand];
             if (list.empty()) {
                 return EvaluationStatus::EmptyList;
             }
-            integerOf(stack[top++]) = step.opcode == Opcode::ListMinimum ? std::ranges::min(list) : std::ranges::max(list);
+            const BigInteger& extreme = step.opcode == Opcode::ListMinimum ? std::ranges::min(list) : std::ranges::max(list);
+            if (!load(extreme, integerOf(stack[top++]))) {
+                return needsWideIntegers;
+            }
             break;
         }
         default:
@@ -552,29 +665,41 @@ EvaluationStatus CompiledExpression::execute(VariableValues values, StackValue& 
             return status;
         }
     }
-    outcome = stack[0];
+    outcome = std::move(stack[0]);
     return EvaluationStatus::Valid;
 }
 
-EvaluationStatus CompiledExpression::executeTextStep(const Step& step, TextAwareValue* stack, std::size_t& top, VariableValues values) const
+template <typename Number>
+EvaluationStatus CompiledExpression::executeTextStep(const Step& step, TextAwareValue<Number>* stack, std::size_t& top, VariableValues values) const
 {
+    const auto pushText = [&](std::string_view text) {
+        stack[top].integer = 0;
+        stack[top].text = text;
+        ++top;
+    };
     switch (step.opcode) {
     case Opcode::PushText:
-        stack[top++] = TextAwareValue{0, textConstants[step.operand]};
+        pushText(textConstants[step.operand]);
         return EvaluationStatus::Valid;
     case Opcode::PushTextVariable:
-        stack[top++] = TextAwareValue{0, values.texts[step.operand]};
+        pushText(values.texts[step.operand]);
         return EvaluationStatus::Valid;
     case Opcode::PushLastTextElement: {
         const std::vector<std::string_view>& list = values.textLists[step.operand];
         if (list.empty()) {
             return EvaluationStatus::EmptyList;
         }
-        stack[top++] = TextAwareValue{0, list.back()};
+        pushText(list.back());
         return EvaluationStatus::Valid;
     }
-    case Opcode::TextListElementAt:
-        return elementAt(values.textLists[step.operand], stack[top - 1].integer, stack[top - 1].text);
+    case Opcode::TextListElementAt: {
+        const std::string_view* element = elementAt(values.textLists[step.operand], saturated(stack[top - 1].integer));
+        if (element == nullptr) {
+            return EvaluationStatus::IndexOutOfRange;
+        }
+        stack[top - 1].text = *element;
+        return EvaluationStatus::Valid;
+    }
     case Opcode::Concatenate: {
         --top;
         const std::string_view left = stack[top - 1].text;
@@ -592,18 +717,21 @@ EvaluationStatus CompiledExpression::executeTextStep(const Step& step, TextAware
         --top;
         const bool integerFirst = step.operand == 1;
         const std::string_view unit = integerFirst ? stack[top].text : stack[top - 1].text;
-        const Integer times = integerFirst ? stack[top - 1].integer : stack[top].integer;
-        if (times < 0) {
+        const Number& times = integerFirst ? stack[top - 1].integer : stack[top].integer;
+        if (isNegative(times)) {
             return EvaluationStatus::NegativeRepetition;
         }
-        std::size_t totalLength = 0;
-        if (__builtin_mul_overflow(unit.size(), static_cast<std::size_t>(times), &totalLength) || !fitsTextLimit(totalLength)) {
-            return EvaluationStatus::TextTooLong;
-        }
         std::string& repeated = textScratch.next();
-        repeated.reserve(totalLength);
-        for (Integer copy = 0; copy < times && !unit.empty(); ++copy) {
-            repeated.append(unit);
+        if (!unit.empty()) {
+            const Integer copies = saturated(times);
+            std::size_t totalLength = 0;
+            if (__builtin_mul_overflow(unit.size(), static_cast<std::uint64_t>(copies), &totalLength) || !fitsTextLimit(totalLength)) {
+                return EvaluationStatus::TextTooLong;
+            }
+            repeated.reserve(totalLength);
+            for (Integer copy = 0; copy < copies; ++copy) {
+                repeated.append(unit);
+            }
         }
         stack[top - 1].text = repeated;
         return EvaluationStatus::Valid;
@@ -657,7 +785,7 @@ EvaluationStatus CompiledExpression::executeTextStep(const Step& step, TextAware
     }
     case Opcode::CodePointSubstring:
         top -= 2;
-        stack[top - 1].text = codePointSubstring(stack[top - 1].text, stack[top].integer, stack[top + 1].integer);
+        stack[top - 1].text = codePointSubstring(stack[top - 1].text, saturated(stack[top].integer), saturated(stack[top + 1].integer));
         return EvaluationStatus::Valid;
     case Opcode::ToInteger:
         return Arithmetic::parseDecimal(stack[top - 1].text, true, stack[top - 1].integer);
@@ -676,8 +804,8 @@ EvaluationStatus CompiledExpression::executeTextStep(const Step& step, TextAware
         top -= 2;
         const std::string_view whole = stack[top - 1].text;
         const auto size = static_cast<Integer>(whole.size());
-        const Integer first = std::clamp(stack[top].integer, Integer{0}, size);
-        const Integer length = std::clamp(stack[top + 1].integer, Integer{0}, size - first);
+        const Integer first = std::clamp(saturated(stack[top].integer), Integer{0}, size);
+        const Integer length = std::clamp(saturated(stack[top + 1].integer), Integer{0}, size - first);
         stack[top - 1].text = whole.substr(static_cast<std::size_t>(first), static_cast<std::size_t>(length));
         return EvaluationStatus::Valid;
     }

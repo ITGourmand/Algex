@@ -233,21 +233,52 @@ std::expected<void, CompileError> PatternParser::attachExternalCondition(Pattern
 
 NodeIndex PatternParser::parseAlternation()
 {
+    if (++groupNesting > maximumGroupNesting + 1) {
+        failNestedTooDeeply();
+    }
     const std::size_t start = position;
     std::vector<NodeIndex> branches{parseSequence()};
     while (isAt('|')) {
         ++position;
         branches.push_back(parseSequence());
     }
+    --groupNesting;
     if (branches.size() == 1) {
         return branches.front();
     }
-    PatternNode alternation;
-    alternation.kind = PatternNodeKind::Alternation;
-    alternation.children = std::move(branches);
-    alternation.sourceStart = start;
-    alternation.sourceEnd = position;
-    return addNode(std::move(alternation));
+    return addCompositeNode(PatternNodeKind::Alternation, std::move(branches), start);
+}
+
+void PatternParser::failNestedTooDeeply() const
+{
+    fail(position, std::format("groups nested too deeply ({} levels at most)", maximumGroupNesting));
+}
+
+NodeIndex PatternParser::addCompositeNode(PatternNodeKind kind, std::vector<NodeIndex> children, std::size_t start)
+{
+    PatternNode composite;
+    composite.kind = kind;
+    composite.children = std::move(children);
+    composite.sourceStart = start;
+    composite.sourceEnd = position;
+    return addNode(std::move(composite));
+}
+
+void PatternParser::appendSequenceElement(std::vector<NodeIndex>& elements, NodeIndex element)
+{
+    const PatternNode& added = syntax.nodes[element];
+    if (added.kind == PatternNodeKind::Empty) {
+        return;
+    }
+    if (!elements.empty()) {
+        PatternNode& previous = syntax.nodes[elements.back()];
+        if (previous.kind == PatternNodeKind::Literal && added.kind == PatternNodeKind::Literal && previous.caseInsensitive == added.caseInsensitive) {
+            previous.literalBytes += added.literalBytes;
+            previous.sourceEnd = added.sourceEnd;
+            return;
+        }
+    }
+    elements.push_back(element);
 }
 
 NodeIndex PatternParser::parseSequence()
@@ -260,46 +291,32 @@ NodeIndex PatternParser::parseSequence()
         if (!atom) {
             break;
         }
-        const NodeIndex element = applyQuantifiers(*atom);
-        const PatternNode& added = syntax.nodes[element];
-        if (added.kind == PatternNodeKind::Empty) {
-            continue;
-        }
-        if (!elements.empty()) {
-            PatternNode& previous = syntax.nodes[elements.back()];
-            if (previous.kind == PatternNodeKind::Literal && added.kind == PatternNodeKind::Literal && previous.caseInsensitive == added.caseInsensitive) {
-                previous.literalBytes += added.literalBytes;
-                previous.sourceEnd = added.sourceEnd;
-                continue;
-            }
-        }
-        elements.push_back(element);
+        appendSequenceElement(elements, applyQuantifiers(*atom));
     }
     if (elements.size() == 1) {
         return elements.front();
     }
-    PatternNode sequence;
-    sequence.kind = elements.empty() ? PatternNodeKind::Empty : PatternNodeKind::Sequence;
-    sequence.children = std::move(elements);
-    sequence.sourceStart = start;
-    sequence.sourceEnd = position;
-    return addNode(std::move(sequence));
+    const PatternNodeKind kind = elements.empty() ? PatternNodeKind::Empty : PatternNodeKind::Sequence;
+    return addCompositeNode(kind, std::move(elements), start);
 }
 
 std::optional<NodeIndex> PatternParser::parseAtom()
 {
-    if (atEnd()) {
+    if (atEnd() || pattern[position] == '|' || pattern[position] == ')') {
         return std::nullopt;
     }
+    if (pattern[position] == '(') {
+        const std::size_t start = position++;
+        return parseParenthesizedConstruct(start);
+    }
+    return parseSimpleAtom();
+}
+
+NodeIndex PatternParser::parseSimpleAtom()
+{
     const std::size_t start = position;
     const char current = pattern[position];
     switch (current) {
-    case '|':
-    case ')':
-        return std::nullopt;
-    case '(':
-        ++position;
-        return parseParenthesizedConstruct(start);
     case '[':
         ++position;
         return parseBracketClass(start);
@@ -335,57 +352,89 @@ std::optional<NodeIndex> PatternParser::parseAtom()
 
 NodeIndex PatternParser::parseParenthesizedConstruct(std::size_t start)
 {
-    PatternNode group;
-    group.kind = PatternNodeKind::Group;
+    GroupOpening opening;
+    const GroupOpeningOutcome outcome = readGroupOpening(start, opening);
+    if (outcome == GroupOpeningOutcome::OtherConstruct) {
+        return parseUnscopedParenthesizedConstruct(start);
+    }
+    if (outcome == GroupOpeningOutcome::FlagChange) {
+        return addCompositeNode(PatternNodeKind::Empty, {}, start);
+    }
+    const ActiveFlags enclosingFlags = flags;
+    flags = opening.flags;
+    const NodeIndex inner = parseAlternation();
+    if (!consume(")")) {
+        failUnclosedGroup(start);
+    }
+    flags = enclosingFlags;
+    return addGroupNode(opening, inner, start);
+}
+
+void PatternParser::failUnclosedGroup(std::size_t start) const
+{
+    fail(start, "missing `)` to close this group");
+}
+
+PatternParser::GroupOpeningOutcome PatternParser::readGroupOpening(std::size_t start, GroupOpening& opening)
+{
+    opening.flags = flags;
     if (!consume("?")) {
-        group.captureGroup = ++syntax.captureGroupCount;
+        opening.captureGroup = ++syntax.captureGroupCount;
         syntax.captureGroupNames.emplace_back();
-        return parseScopedGroup(start, std::move(group));
+        return GroupOpeningOutcome::ScopedGroup;
     }
     if (consume(":")) {
-        return parseScopedGroup(start, std::move(group));
+        return GroupOpeningOutcome::ScopedGroup;
     }
     if (consume("<=") || consume("<!")) {
-        group.kind = PatternNodeKind::LookAround;
-        group.lookAround = pattern[position - 1] == '=' ? LookAroundKind::PositiveLookBehind : LookAroundKind::NegativeLookBehind;
-        return parseScopedGroup(start, std::move(group));
+        opening.kind = PatternNodeKind::LookAround;
+        opening.lookAround = pattern[position - 1] == '=' ? LookAroundKind::PositiveLookBehind : LookAroundKind::NegativeLookBehind;
+        return GroupOpeningOutcome::ScopedGroup;
     }
     if (consume("<-")) {
-        group.kind = PatternNodeKind::ListPop;
+        opening.kind = PatternNodeKind::ListPop;
         const std::size_t nameStart = position;
-        group.referencedGroupName = readGroupName();
+        opening.referencedGroupName = readGroupName();
         if (!consume(">")) {
             fail(position, "`>` expected after the name of the list to pop");
         }
-        if (isAsciiDigit(group.referencedGroupName.front())) {
+        if (isAsciiDigit(opening.referencedGroupName.front())) {
             fail(nameStart, "a list name must start with a letter or `_`");
         }
-        return parseScopedGroup(start, std::move(group));
+        return GroupOpeningOutcome::ScopedGroup;
     }
     if (consume("<") || consume("P<")) {
         const std::size_t nameStart = position;
         std::string name = parseCaptureGroupName();
-        group.capturesIntoList = consume("[]");
-        group.declaredConversion = parseCaptureConversion();
+        opening.capturesIntoList = consume("[]");
+        opening.declaredConversion = parseCaptureConversion();
         if (isAsciiDigit(name.front())) {
             fail(nameStart, "a group name must start with a letter or `_`");
         }
         if (std::ranges::find(syntax.captureGroupNames, name) != syntax.captureGroupNames.end()) {
             fail(nameStart, std::format("the group `{}` is already defined", name));
         }
-        group.captureGroup = ++syntax.captureGroupCount;
+        opening.captureGroup = ++syntax.captureGroupCount;
         syntax.captureGroupNames.push_back(std::move(name));
-        return parseScopedGroup(start, std::move(group));
+        return GroupOpeningOutcome::ScopedGroup;
     }
     if (consume("=") || consume("!")) {
-        group.kind = PatternNodeKind::LookAround;
-        group.lookAround = pattern[position - 1] == '=' ? LookAroundKind::PositiveLookAhead : LookAroundKind::NegativeLookAhead;
-        return parseScopedGroup(start, std::move(group));
+        opening.kind = PatternNodeKind::LookAround;
+        opening.lookAround = pattern[position - 1] == '=' ? LookAroundKind::PositiveLookAhead : LookAroundKind::NegativeLookAhead;
+        return GroupOpeningOutcome::ScopedGroup;
     }
     if (consume(">")) {
-        group.kind = PatternNodeKind::AtomicGroup;
-        return parseScopedGroup(start, std::move(group));
+        opening.kind = PatternNodeKind::AtomicGroup;
+        return GroupOpeningOutcome::ScopedGroup;
     }
+    if (isAt('{') || isAt('#') || isAt('R') || isAt('&') || isAsciiDigit(peek()) || pattern.substr(position).starts_with("P>") || pattern.substr(position).starts_with("P=")) {
+        return GroupOpeningOutcome::OtherConstruct;
+    }
+    return readFlagConstruct(start, opening);
+}
+
+NodeIndex PatternParser::parseUnscopedParenthesizedConstruct(std::size_t start)
+{
     if (consume("{")) {
         return parseConditionConstruct(start);
     }
@@ -400,9 +449,6 @@ NodeIndex PatternParser::parseParenthesizedConstruct(std::size_t start)
         comment.sourceEnd = position;
         return addNode(std::move(comment));
     }
-    if (isAt('R') || isAt('&') || isAsciiDigit(peek()) || pattern.substr(position).starts_with("P>")) {
-        return parseSubroutineCall(start);
-    }
     if (consume("P=")) {
         PatternNode reference;
         reference.kind = PatternNodeKind::BackReference;
@@ -412,17 +458,18 @@ NodeIndex PatternParser::parseParenthesizedConstruct(std::size_t start)
         reference.sourceEnd = position;
         return addNode(std::move(reference));
     }
-    return parseFlagConstruct(start);
+    return parseSubroutineCall(start);
 }
 
-NodeIndex PatternParser::parseScopedGroup(std::size_t start, PatternNode group)
+NodeIndex PatternParser::addGroupNode(GroupOpening& opening, NodeIndex inner, std::size_t start)
 {
-    const ActiveFlags enclosingFlags = flags;
-    const NodeIndex inner = parseAlternation();
-    if (!consume(")")) {
-        fail(start, "missing `)` to close this group");
-    }
-    flags = enclosingFlags;
+    PatternNode group;
+    group.kind = opening.kind;
+    group.lookAround = opening.lookAround;
+    group.captureGroup = opening.captureGroup;
+    group.capturesIntoList = opening.capturesIntoList;
+    group.declaredConversion = opening.declaredConversion;
+    group.referencedGroupName = std::move(opening.referencedGroupName);
     group.children = {inner};
     group.sourceStart = start;
     group.sourceEnd = position;
@@ -494,7 +541,7 @@ ExpressionTree PatternParser::parseEmbeddedExpression(std::string_view closingCo
     return std::move(*expression);
 }
 
-NodeIndex PatternParser::parseFlagConstruct(std::size_t start)
+PatternParser::GroupOpeningOutcome PatternParser::readFlagConstruct(std::size_t start, GroupOpening& opening)
 {
     ActiveFlags modified = flags;
     bool enabling = true;
@@ -536,19 +583,11 @@ NodeIndex PatternParser::parseFlagConstruct(std::size_t start)
     }
     if (consume(")")) {
         flags = modified;
-        PatternNode empty;
-        empty.sourceStart = start;
-        empty.sourceEnd = position;
-        return addNode(std::move(empty));
+        return GroupOpeningOutcome::FlagChange;
     }
     ++position;
-    const ActiveFlags enclosingFlags = flags;
-    flags = modified;
-    PatternNode group;
-    group.kind = PatternNodeKind::Group;
-    const NodeIndex scoped = parseScopedGroup(start, std::move(group));
-    flags = enclosingFlags;
-    return scoped;
+    opening.flags = modified;
+    return GroupOpeningOutcome::ScopedGroup;
 }
 
 NodeIndex PatternParser::parseEscapeAtom(std::size_t start)
