@@ -1,4 +1,5 @@
 import pickle
+import re
 import sys
 import threading
 from pathlib import Path
@@ -261,3 +262,53 @@ def test_patterns_and_matches_are_generic():
     assert algex.Pattern[str] is not algex.Pattern
     assert algex.Match[bytes].__origin__ is algex.Match
     assert algex.Explanation[str].__args__ == (str,)
+
+
+def test_integers_have_no_64_bit_limit():
+    addition = algex.compile(r"(?<a>\d+)\+(?<b>\d+)=(?<c>\d+)", where="c == a + b")
+    for digits in [10, 19, 20, 50, 100, 150, 200, 300, 500, 1000]:
+        a, b = "9" * digits, "8" * digits
+        total = int(a) + int(b)
+        assert addition.matches(f"{a}+{b}={total}")
+        assert not addition.matches(f"{a}+{b}={total + 1}")
+    match = addition.fullmatch("99999999999999999999+1=100000000000000000000")
+    assert match.variables == {"a": 99999999999999999999, "b": 1, "c": 100000000000000000000}
+    assert algex.compile(r"\k{2**100}").fullmatch(str(2**100))
+    assert algex.compile(r"(?<n>\d+)", "isPrime(n)").fullmatch(str(2**127 - 1))
+    huge = "9" * 20_000
+    assert not algex.compile(r"(?<n>\d+)", "n > 0").fullmatch(huge)
+    assert "integer too large" in str(algex.compile(r"(?<n>\d+)", "n > 0").explain(huge))
+
+
+def test_finditer_follows_re_after_empty_matches():
+    for pattern, text in [(r"|a", "a"), (r"x*", "abxd"), (r"\b|\w+", "ab cd"), (r"(?=a)|a", "aa"), (r"", "éa"), (r"(?!.)", "aébcAA")]:
+        assert [m.span() for m in algex.compile(pattern).finditer(text)] == [m.span() for m in re.finditer(pattern, text)], pattern
+
+
+def test_lone_surrogates_are_accepted():
+    text = "a1\ud8002b\udcff.txt"
+    assert [m.span() for m in algex.compile(r"\d").finditer(text)] == [(1, 2), (3, 4)]
+    assert algex.compile(r"\.txt$").search(text).span() == (6, 10)
+    assert algex.compile(r"(?<w:str>\w+)\.txt").search("\udcffname.txt").variables == {"w": "name"}
+    assert algex.compile(r"(?<w:str>x\W)").search("ax\ud800b") is None
+    with pytest.raises(algex.CompileError, match="invalid UTF-8"):
+        algex.compile("x\ud800")
+
+
+def test_typed_groups_and_single_quotes():
+    assert algex.compile(r"(?<t:int>[+-]?\d+)").fullmatch("-12").variables == {"t": -12}
+    assert algex.compile(r"(?<w:str>\w+)", where="w == 'ab'").fullmatch("ab")
+
+
+def test_deep_nesting_is_an_error_not_a_crash():
+    with pytest.raises(algex.CompileError, match="nested too deeply"):
+        algex.compile("(" * 251 + "a" + ")" * 251)
+    assert algex.compile("(" * 250 + "a" + ")" * 250).search("a")
+
+
+def test_match_is_anchored_at_pos_like_re():
+    for pattern, text, pos in [(r"\d+", "12ab", 0), (r"\d+", "ab12", 0), (r"\d+", "ab12", 2), (r"", "abc", 1), (r"a|ab", "abc", 0), (r"é+", "xéé", 1)]:
+        found = algex.compile(pattern).match(text, pos)
+        expected = re.compile(pattern).match(text, pos)
+        assert (found and found.span()) == (expected and expected.span()), (pattern, text, pos)
+    assert algex.compile(r"(?<n>\d+):(?<d>.{n})").match("3:abcdef").variables == {"n": 3}

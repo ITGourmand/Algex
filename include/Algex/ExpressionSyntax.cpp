@@ -155,6 +155,7 @@ std::expected<ExpressionTree, CompileError> ExpressionParser::parse()
 
 ExpressionNodeIndex ExpressionParser::parseDisjunction()
 {
+    const NestingLevel level(*this);
     ExpressionNodeIndex left = parseConjunction();
     while (consumeSymbol("||") || consumeKeyword("or")) {
         left = combine(ExpressionNodeKind::LogicalOr, left, parseConjunction());
@@ -185,6 +186,7 @@ ExpressionNodeIndex ExpressionParser::parseNegation()
     if (!negated) {
         return parseComparisonChain();
     }
+    const NestingLevel level(*this);
     return wrap(ExpressionNodeKind::LogicalNot, parseNegation(), start);
 }
 
@@ -258,9 +260,11 @@ ExpressionNodeIndex ExpressionParser::parseSignedFactor()
     skipWhitespace();
     const std::size_t start = position;
     if (consumeSymbol("+")) {
+        const NestingLevel level(*this);
         return wrap(ExpressionNodeKind::UnaryPlus, parseSignedFactor(), start);
     }
     if (consumeSymbol("-")) {
+        const NestingLevel level(*this);
         return wrap(ExpressionNodeKind::Negation, parseSignedFactor(), start);
     }
     return parsePower();
@@ -272,6 +276,7 @@ ExpressionNodeIndex ExpressionParser::parsePower()
     if (!consumeSymbol("^") && !consumeSymbol("**")) {
         return base;
     }
+    const NestingLevel level(*this);
     return combine(ExpressionNodeKind::Power, base, parseSignedFactor());
 }
 
@@ -286,7 +291,7 @@ ExpressionNodeIndex ExpressionParser::parsePrimary()
     if (isDigit(current)) {
         return parseNumber();
     }
-    if (current == '"') {
+    if (current == '"' || current == '\'') {
         return parseTextLiteral();
     }
     if (current == '(') {
@@ -294,13 +299,20 @@ ExpressionNodeIndex ExpressionParser::parsePrimary()
         const ExpressionNodeIndex inner = parseDisjunction();
         skipWhitespace();
         if (peek() != ')') {
-            fail(position, "`)` expected");
+            failOutOfLine(position, "`)` expected");
         }
         ++position;
         tree.nodes[inner].sourceStart = start;
         tree.nodes[inner].sourceEnd = position;
         return inner;
     }
+    return parseNamedPrimary();
+}
+
+ExpressionNodeIndex ExpressionParser::parseNamedPrimary()
+{
+    const std::size_t start = position;
+    const char current = peek();
     if (!isIdentifierStart(current)) {
         fail(position, std::format("unexpected character `{}` in the expression", current));
     }
@@ -392,13 +404,12 @@ ExpressionNodeIndex ExpressionParser::parseListAccess(std::string_view name, std
 ExpressionNodeIndex ExpressionParser::parseNumber()
 {
     const std::size_t start = position;
-    Integer value = 0;
     while (isDigit(peek())) {
-        const Integer digit = peek() - '0';
-        if (__builtin_mul_overflow(value, Integer{10}, &value) || __builtin_add_overflow(value, digit, &value)) {
-            fail(start, "number too large (limit: 2^63 - 1)");
-        }
         ++position;
+    }
+    std::optional<BigInteger> value = BigInteger::parseDecimalDigits(std::string_view(text).substr(start, position - start), false);
+    if (!value) {
+        fail(start, std::format("number too large ({} bits at most)", maximumIntegerBits));
     }
     if (isIdentifierStart(peek())) {
         fail(start, "a number cannot be glued to a name: write 2*n rather than 2n");
@@ -406,7 +417,7 @@ ExpressionNodeIndex ExpressionParser::parseNumber()
     ExpressionNode literal;
     literal.kind = ExpressionNodeKind::IntegerLiteral;
     literal.valueKind = ValueKind::Integer;
-    literal.literal = value;
+    literal.literal = std::move(*value);
     literal.sourceStart = start;
     literal.sourceEnd = position;
     return addNode(std::move(literal));
@@ -415,14 +426,14 @@ ExpressionNodeIndex ExpressionParser::parseNumber()
 ExpressionNodeIndex ExpressionParser::parseTextLiteral()
 {
     const std::size_t start = position;
-    ++position;
+    const char quote = text[position++];
     std::string value;
     for (;;) {
         if (atEnd()) {
-            fail(start, "unterminated text literal: `\"` expected");
+            fail(start, std::format("unterminated text literal: `{}` expected", quote));
         }
         const char current = text[position++];
-        if (current == '"') {
+        if (current == quote) {
             break;
         }
         if (current != '\\') {
@@ -430,7 +441,7 @@ ExpressionNodeIndex ExpressionParser::parseTextLiteral()
             continue;
         }
         if (atEnd()) {
-            fail(start, "unterminated text literal: `\"` expected");
+            fail(start, std::format("unterminated text literal: `{}` expected", quote));
         }
         const char escaped = text[position++];
         switch (escaped) {
@@ -472,8 +483,29 @@ ExpressionNodeIndex ExpressionParser::parseTextLiteral()
 
 ExpressionNodeIndex ExpressionParser::addNode(ExpressionNode node)
 {
+    std::size_t depth = 1;
+    for (const ExpressionNodeIndex operand : node.operands) {
+        depth = std::max(depth, nodeDepths[operand] + 1);
+    }
+    if (depth > maximumExpressionDepth) {
+        failOutOfLine(node.sourceStart, std::format("expression too deep ({} levels of operations at most)", maximumExpressionDepth));
+    }
+    nodeDepths.push_back(depth);
     tree.nodes.push_back(std::move(node));
     return static_cast<ExpressionNodeIndex>(tree.nodes.size() - 1);
+}
+
+ExpressionParser::NestingLevel::NestingLevel(ExpressionParser& parser)
+    : parser(parser)
+{
+    if (++parser.nesting > maximumExpressionNesting + 1) {
+        parser.failOutOfLine(parser.position, std::format("expression nested too deeply ({} levels at most)", maximumExpressionNesting));
+    }
+}
+
+void ExpressionParser::failOutOfLine(std::size_t at, std::string message) const
+{
+    fail(at, std::move(message));
 }
 
 ExpressionNodeIndex ExpressionParser::combine(ExpressionNodeKind kind, ExpressionNodeIndex left, ExpressionNodeIndex right)

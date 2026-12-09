@@ -44,11 +44,11 @@ enum class FailureKind : unsigned char {
 
 struct VariableSnapshot {
     VariableIndex variable = noVariable;
-    Integer value = 0;
+    BigInteger value{};
     std::string text{};
     ConstraintIndex deducedBy = noConstraint;
     std::size_t listSize = 0;
-    std::vector<Integer> integerListTail{};
+    std::vector<BigInteger> integerListTail{};
     std::vector<std::string> textListTail{};
 };
 
@@ -85,7 +85,8 @@ public:
     void useAttemptsOnly(bool enabled) { attemptsOnly = enabled; }
 
     [[nodiscard]] bool matchWhole(std::string_view text, bool needsCaptures = true);
-    [[nodiscard]] bool searchFrom(std::string_view text, std::size_t from, bool needsCaptures = true, SearchContinuation continuation = SearchContinuation::Fresh);
+    [[nodiscard]] bool matchPrefix(std::string_view text, std::size_t from);
+    [[nodiscard]] bool searchFrom(std::string_view text, std::size_t from, bool needsCaptures = true, SearchContinuation continuation = SearchContinuation::Fresh, std::size_t emptyMatchForbiddenAt = unsetPosition);
 
     [[nodiscard]] std::size_t matchStart() const { return captures[0]; }
     [[nodiscard]] std::size_t matchEnd() const { return captures[1]; }
@@ -196,6 +197,8 @@ private:
     [[nodiscard]] bool anchorHolds(AnchorKind anchor, std::size_t position) const;
     [[nodiscard]] bool matchBackReference(const Instruction& instruction, std::size_t& position) const;
     template <bool RecordFailures> bool bindCapture(const Instruction& instruction, std::size_t position, ProgramCounter pc);
+    EvaluationStatus readCapturedInteger(std::uint32_t group, CaptureConversion conversion, BigInteger& value);
+    [[nodiscard]] static bool digitCountExcludes(std::string_view captured, CaptureConversion conversion, const BigInteger& known);
     template <bool RecordFailures> bool matchExpression(const Instruction& instruction, std::size_t& position, ProgramCounter pc);
     template <bool RecordFailures> bool appendCapture(const Instruction& instruction, std::size_t position, ProgramCounter pc);
     template <bool RecordFailures> bool enterSubroutine(const Instruction& instruction, ProgramCounter& pc, std::size_t position);
@@ -220,6 +223,8 @@ private:
     MatchLimits limits;
     std::string_view subject;
     bool requireWholeText = false;
+    bool startsOnCharacters = false;
+    std::size_t forbiddenEmptyMatchPosition = unsetPosition;
     std::optional<unsigned char> onlyFirstByte;
     std::vector<std::size_t> captures;
     std::vector<std::size_t> openCaptureStarts;
@@ -242,7 +247,15 @@ private:
     std::vector<std::uint64_t> memoVisited;
     ContextualMemo contextualMemo;
     std::vector<std::uint64_t> contextualKey;
+    struct ParsedCapture {
+        std::size_t start = unsetPosition;
+        std::size_t end = 0;
+        CaptureConversion conversion = CaptureConversion::Decimal;
+        BigInteger value;
+    };
+
     std::vector<KnownRun> knownRuns;
+    std::vector<ParsedCapture> parsedCaptures;
     std::vector<std::array<bool, 256>> byteSetMembership;
     std::vector<KnownCodePointRun> knownCodePointRuns;
     static constexpr std::size_t noSkipList = std::numeric_limits<std::size_t>::max();

@@ -80,15 +80,17 @@ The condition language:
 | product | `* / %` (division and modulo **round towards −∞**, as in Python) |
 | sign | `-x +x` |
 | power (right-associative) | `^` or `**` |
-| functions | `min(…)` `max(…)` `abs(x)` `gcd(…)` `isPrime(x)` (deterministic 64-bit Miller-Rabin) |
+| functions | `min(…)` `max(…)` `abs(x)` `gcd(…)` `isPrime(x)` (exact below 2⁶⁴, Baillie–PSW above, up to 4,096 bits) |
 | lists ([section 5](#5-lists--and-recursion)) | `c[i]` (from 0; `c[-1]` is the last value) `count(c)` `sum(c)` `min(c)` `max(c)` |
 
-64-bit arithmetic is **checked**: an overflow, a division by zero or a negative exponent makes the condition false
-(and `--explain` says so).
+Integers have **no 64-bit limit**: as in Python, `c == a + b` holds on numbers of a thousand digits. Values stay on
+a fast 64-bit path and switch to arbitrary precision when they leave it, up to 65,536 bits (about 19,700 digits). A
+result beyond that limit, a division by zero or a negative exponent makes the condition false (and `--explain`
+says so).
 
 Expressions are **typed** (integer, condition, text) when the pattern is compiled: `n + "a"` or `a{w}` with a text
 `w` are compile errors that point at the faulty operand. Texts come from named groups ([section 4](#4-captured-variables-and-k)) or from literals
-(`"abc"`, with the escapes `\" \\ \n \t \r \0 \xHH`):
+(`"abc"` or `'abc'`, with the escapes `\" \' \\ \n \t \r \0 \xHH`):
 
 | Text operations | Meaning |
 |---|---|
@@ -99,7 +101,8 @@ Expressions are **typed** (integer, condition, text) when the pattern is compile
 | `substr(s, start, length)` | slice, clamped to the text (`substr("hi", 5, 2) == ""`) |
 | `contains(s, t)` `startsWith(s, t)` `endsWith(s, t)` | searches |
 
-A text built by an expression is limited to 16 MiB.
+A text built by an expression is limited to 16 MiB. A condition holds at most 100 levels of parentheses (or of
+`not`, signs and powers) and 1,000 levels of operations (`n == 1 or n == 2 or …` with 1,000 terms).
 
 **When a condition applies.** A condition on a mandatory path of the pattern (outside any alternative or optional
 part) is active **from the start**: that is what lets Algex deduce `p` as soon as `n` and `m` are known. A condition
@@ -113,7 +116,7 @@ inside an alternative or an optional part only applies when the engine goes thro
 ## 4. Captured variables and `\k{…}`
 
 A named group **becomes a variable as soon as an expression mentions its name** — in a condition, a quantifier or a
-`\k{…}`. Its value is read when the group closes:
+`\k{…}` — or as soon as it is given a type (`:int`, `:hex`, `:str`). Its value is read when the group closes:
 
 | Group | Variable |
 |---|---|
@@ -135,8 +138,8 @@ algex -x '(?<a>\d{1,3})\.(?<b>\d{1,3})\.(?<c>\d{1,3})\.(?<d>\d{1,3})' --where 'm
 algex -x '(?<y>\d{4})-(?<m>\d\d)-(?<d>\d\d)' --where '1 <= m <= 12 and 1 <= d <= 28 + (m + m / 8) % 2 + 2 % m + 2 * (1 / m)' dates.txt
 ```
 
-- A text that is not a number (an empty `\d*`, a value above 2⁶³−1) makes the path **fail**, like a byte that does
-  not match: the engine backtracks.
+- A text that is not a number (an empty `\d*`, a number of more than 65,536 bits) makes the path **fail**, like a
+  byte that does not match: the engine backtracks.
 - The same-value rule applies: a group inside a loop must read the same value on every iteration
   (`(?:(?<n>\d),)+` matches `3,3,3,` but not `3,4,`).
 - Captured variables take part in the deduction: with `c == a + b`, `c` is computed as soon as `a` and `b` are read,
@@ -144,7 +147,8 @@ algex -x '(?<y>\d{4})-(?<m>\d\d)-(?<d>\d\d)' --where '1 <= m <= 12 and 1 <= d <=
   equality `x == expression` deduces `x` once the expression is known: `c == a * b`, `b == reverse(a)`.
 - `\k{…}` needs its variables already known on the path taken; it follows `(?i)`. Unlike `\k<n>`, which repeats the
   raw text (`007`), `\k{n}` writes the value (`7`).
-- A named group that no expression mentions stays a plain capture: no binding, no cost, classic regex semantics.
+- A named group that no expression mentions and that has no type stays a plain capture: no binding, no cost,
+  classic regex semantics.
 
 ## 5. Lists `[]` and recursion
 
@@ -215,6 +219,11 @@ by every level) or a list without pop (whose last value is the one of the last l
   its own group (`(a|b\1)+`) refers to the previous value of the group, as in PCRE.
 - An empty iteration of a loop is rejected once the minimum is reached, as in ECMAScript (PCRE accepts it and stops:
   `(?:[ab]??)?` on `b` matches `b` in Algex and V8, the empty text in PCRE).
+- A group inside a loop keeps the value of the last iteration **in which it took part**, as in PCRE and Python
+  (ECMAScript forgets it at each new iteration): `(?:(a)|b)+` on `ab` gives `a` for group 1, `undefined` in V8.
+- In the Unicode mode, a match never starts or stops inside a character: after an empty match, the search moves
+  on by one character, not one byte.
+- Groups nest 250 levels deep at most (as in PCRE2); a deeper pattern is a compile error, never a crash.
 
 ## 7. What the compiler checks
 

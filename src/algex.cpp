@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <expected>
+#include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <iterator>
 #include <optional>
 #include <print>
@@ -21,6 +23,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #endif
 
 namespace {
@@ -63,7 +67,8 @@ Examples
   algex 'a{n}b{n}c{n}' --explain aaabbcc
   algex 'x{n}y{2*n}' -g 5
 
-Exit status: 0 = at least one match, 1 = none, 2 = error.
+A FILE named - reads the standard input.
+Exit status: 0 = at least one match, 1 = none, 2 = error (unreadable file, budget exceeded).
 )";
 
 constexpr std::string_view highlightStart = "\x1b[1;31m";
@@ -294,13 +299,37 @@ std::expected<CommandLine, std::string> parseCommandLine(int argumentCount, char
     return commandLine;
 }
 
-std::optional<std::string> readWholeFile(const std::string& path)
+std::expected<std::string, std::string> readStandardInput()
 {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    std::string content;
+    std::array<char, 1 << 16> chunk{};
+    for (std::size_t read = 0; (read = std::fread(chunk.data(), 1, chunk.size(), stdin)) > 0;) {
+        content.append(chunk.data(), read);
+    }
+    if (std::ferror(stdin) != 0) {
+        return std::unexpected(std::strerror(errno));
+    }
+    return content;
+}
+
+std::expected<std::string, std::string> readWholeFile(const std::string& path)
+{
+    std::error_code error;
+    if (std::filesystem::is_directory(path, error)) {
+        return std::unexpected("is a directory");
+    }
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
-        return std::nullopt;
+        return std::unexpected(std::strerror(errno));
     }
-    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+    try {
+        return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+    } catch (const std::exception& failure) {
+        return std::unexpected(failure.what());
+    }
 }
 
 int checkPattern(const Algex::Pattern& pattern, const CommandLine& commandLine)
@@ -352,6 +381,8 @@ public:
     {
     }
 
+    [[nodiscard]] bool exceededBudget() const { return budgetExceeded; }
+
     std::size_t scan(std::string_view text, std::string_view label)
     {
         std::size_t matchingLines = 0;
@@ -394,7 +425,8 @@ private:
                 matched = pattern.containsMatch(line, commandLine.limits);
             }
         } catch (const Algex::MatchBudgetExceeded&) {
-            std::println(stderr, "algex: {}line {}: backtracking budget exceeded, line skipped", label.empty() ? "" : std::format("{}: ", label), lineNumber);
+            std::println(stderr, "algex: {}line {}: backtracking budget exceeded, line skipped (see --budget)", label.empty() ? "" : std::format("{}: ", label), lineNumber);
+            budgetExceeded = true;
             return false;
         }
         if (matched == commandLine.invertMatch) {
@@ -433,6 +465,7 @@ private:
     const Algex::Pattern& pattern;
     const CommandLine& commandLine;
     OutputBuffer& output;
+    bool budgetExceeded = false;
 };
 
 int runTools(const Algex::Pattern& pattern, const CommandLine& commandLine)
@@ -504,28 +537,33 @@ int main(int argumentCount, char** arguments)
     }
     const bool toolsOnly = commandLine->disassembleProgram || commandLine->explainText || commandLine->exampleCount || commandLine->counterExampleCount;
     if (toolsOnly) {
-        return runTools(*pattern, *commandLine);
+        try {
+            return runTools(*pattern, *commandLine);
+        } catch (const Algex::MatchBudgetExceeded&) {
+            std::fflush(stdout);
+            std::println(stderr, "algex: backtracking budget exceeded (see --budget)");
+            return 2;
+        }
     }
     OutputBuffer output;
     LineScanner scanner(*pattern, *commandLine, output);
     std::size_t matchingLines = 0;
     bool hadError = false;
-    if (commandLine->files.empty()) {
-        const std::string input{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
-        matchingLines += scanner.scan(input, "");
-    }
-    const bool labelLines = commandLine->files.size() > 1;
-    for (const std::string& file : commandLine->files) {
-        const auto content = readWholeFile(file);
+    const std::vector<std::string> files = commandLine->files.empty() ? std::vector<std::string>{"-"} : commandLine->files;
+    const bool labelLines = files.size() > 1;
+    for (const std::string& file : files) {
+        const bool standardInput = file == "-";
+        const auto content = standardInput ? readStandardInput() : readWholeFile(file);
         if (!content) {
-            std::println(stderr, "algex: cannot read `{}`", file);
+            output.flush();
+            std::println(stderr, "algex: {}: {}", standardInput ? "(standard input)" : file, content.error());
             hadError = true;
             continue;
         }
-        matchingLines += scanner.scan(*content, labelLines ? std::string_view(file) : std::string_view());
+        matchingLines += scanner.scan(*content, labelLines ? std::string_view(standardInput ? "(standard input)" : file) : std::string_view());
     }
     output.flush();
-    if (hadError) {
+    if (hadError || scanner.exceededBudget()) {
         return 2;
     }
     return matchingLines > 0 ? 0 : 1;

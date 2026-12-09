@@ -14,9 +14,9 @@
 namespace Algex {
 
 struct VariableValues {
-    const Integer* integers = nullptr;
+    const BigInteger* integers = nullptr;
     const std::string_view* texts = nullptr;
-    const std::vector<Integer>* integerLists = nullptr;
+    const std::vector<BigInteger>* integerLists = nullptr;
     const std::vector<std::string_view>* textLists = nullptr;
 };
 
@@ -33,6 +33,7 @@ public:
 private:
     enum class Opcode : unsigned char {
         PushConstant,
+        PushWideConstant,
         PushVariable,
         Negate,
         Not,
@@ -92,8 +93,9 @@ private:
         Integer constant;
     };
 
+    template <typename Number>
     struct TextAwareValue {
-        Integer integer = 0;
+        Number integer{};
         std::string_view text;
     };
 
@@ -103,9 +105,11 @@ private:
 
     template <typename StackValue>
     EvaluationStatus execute(VariableValues values, StackValue& outcome) const;
-    EvaluationStatus executeTextStep(const Step& step, TextAwareValue* stack, std::size_t& top, VariableValues values) const;
+    template <typename Number>
+    EvaluationStatus executeTextStep(const Step& step, TextAwareValue<Number>* stack, std::size_t& top, VariableValues values) const;
 
     std::vector<Step> steps;
+    std::vector<BigInteger> wideConstants;
     std::vector<std::string> textConstants;
     VariableMask dependencyMask = 0;
     VariableMask listDependencyMask = 0;

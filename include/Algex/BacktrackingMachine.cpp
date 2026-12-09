@@ -58,6 +58,7 @@ void BacktrackingMachine::load(const std::shared_ptr<const CompiledPattern>& com
     }
     pattern = compiledPattern;
     program = &pattern->program;
+    startsOnCharacters = pattern->syntax.textInCodePoints;
     anchoredForwardDfa.reset();
     unanchoredForwardDfa.reset();
     unanchoredReverseDfa.reset();
@@ -68,6 +69,7 @@ void BacktrackingMachine::load(const std::shared_ptr<const CompiledPattern>& com
     resetScanCursors();
     captures.assign(program->captureSlotCount, unsetPosition);
     openCaptureStarts.assign(program->captureSlotCount / 2, unsetPosition);
+    parsedCaptures.assign(program->captureSlotCount / 2, ParsedCapture{});
     loopCounters.assign(program->loopCount, 0);
     loopIterationStarts.assign(program->loopCount, 0);
     progressMarks.assign(program->progressRegisterCount, 0);
@@ -109,6 +111,7 @@ bool BacktrackingMachine::matchWhole(std::string_view text, bool needsCaptures)
     resetScanCursors();
     enumeratedText = nullptr;
     requireWholeText = true;
+    forbiddenEmptyMatchPosition = unsetPosition;
     const PatternAnalysis& analysis = pattern->analysis;
     const bool lengthIsImpossible = text.size() < analysis.minimumLength || (analysis.maximumLength && text.size() > *analysis.maximumLength);
     if ((lengthIsImpossible || lacksRequiredLiteral(text, 0)) && !recordingFailures) {
@@ -130,10 +133,24 @@ bool BacktrackingMachine::matchWhole(std::string_view text, bool needsCaptures)
     return matched;
 }
 
-bool BacktrackingMachine::searchFrom(std::string_view text, std::size_t from, bool needsCaptures, SearchContinuation continuation)
+bool BacktrackingMachine::matchPrefix(std::string_view text, std::size_t from)
+{
+    beginCall(text);
+    resetScanCursors();
+    enumeratedText = nullptr;
+    requireWholeText = false;
+    forbiddenEmptyMatchPosition = unsetPosition;
+    if (from > text.size() || (text.size() - from < pattern->analysis.minimumLength && !recordingFailures)) {
+        return false;
+    }
+    return attempt(from);
+}
+
+bool BacktrackingMachine::searchFrom(std::string_view text, std::size_t from, bool needsCaptures, SearchContinuation continuation, std::size_t emptyMatchForbiddenAt)
 {
     beginCall(text);
     requireWholeText = false;
+    forbiddenEmptyMatchPosition = emptyMatchForbiddenAt;
     const bool continuesEnumeration = continuation == SearchContinuation::ContinuesEnumeration && enumeratedText == text.data() && enumeratedSize == text.size();
     if (!continuesEnumeration) {
         resetScanCursors();
@@ -329,6 +346,9 @@ void BacktrackingMachine::beginCall(std::string_view text)
     skipListsActive = false;
     std::ranges::fill(knownRuns, KnownRun{});
     std::ranges::fill(knownCodePointRuns, KnownCodePointRun{});
+    for (ParsedCapture& parsed : parsedCaptures) {
+        parsed.start = unsetPosition;
+    }
 
     memoActivationThreshold = memoActivationBase + memoActivationPerByte * (static_cast<std::uint64_t>(text.size()) + 1);
     if (recordingFailures) {
@@ -339,6 +359,9 @@ void BacktrackingMachine::beginCall(std::string_view text)
 
 bool BacktrackingMachine::attempt(std::size_t start)
 {
+    if (startsOnCharacters && start > 0 && start < subject.size() && isUtf8ContinuationByte(static_cast<unsigned char>(subject[start]))) {
+        return false;
+    }
     stepsThisCall += attemptWork;
     return recordingFailures ? run<true>(start) : run<false>(start);
 }
@@ -363,7 +386,7 @@ bool BacktrackingMachine::run(std::size_t start)
         if (outcome == StepOutcome::Continue) {
             continue;
         }
-        if (outcome == StepOutcome::Accept) {
+        if (outcome == StepOutcome::Accept && !(position == start && start == forbiddenEmptyMatchPosition)) {
             captures[0] = start;
             captures[1] = position;
             return true;
@@ -531,7 +554,7 @@ inline BacktrackingMachine::StepOutcome BacktrackingMachine::step(ProgramCounter
         }
         if (window.minimum > window.maximum) {
             if constexpr (RecordFailures) {
-                recordFailure(FailureRecord{.kind = FailureKind::RepetitionCountUnreachable, .position = position, .pc = pc, .requiredCount = window.minimum});
+                recordFailure(FailureRecord{.kind = FailureKind::RepetitionCountUnreachable, .position = position, .pc = pc, .requiredCount = window.minimum, .availableCount = window.maximum});
             }
             return StepOutcome::Fail;
         }
@@ -624,7 +647,7 @@ inline BacktrackingMachine::StepOutcome BacktrackingMachine::step(ProgramCounter
                 .position = position,
                 .pc = pc,
                 .requiredCount = window.minimum,
-                .availableCount = completed});
+                .availableCount = window.maximum});
         }
         return StepOutcome::Fail;
     }
@@ -1231,6 +1254,83 @@ bool BacktrackingMachine::matchBackReference(const Instruction& instruction, std
     return equal;
 }
 
+bool BacktrackingMachine::digitCountExcludes(std::string_view captured, CaptureConversion conversion, const BigInteger& known)
+{
+    std::size_t first = conversion == CaptureConversion::SignedDecimal && !captured.empty() && (captured.front() == '+' || captured.front() == '-') ? 1 : 0;
+    while (first < captured.size() && captured[first] == '0') {
+        ++first;
+    }
+    const std::uint64_t significantDigits = captured.size() - first;
+    const std::uint64_t bits = known.bitLength();
+    if (bits == 0) {
+        return significantDigits != 0;
+    }
+    if (conversion == CaptureConversion::Hexadecimal) {
+        return significantDigits != (bits + 3) / 4;
+    }
+    const std::uint64_t fewestDigits = (bits - 1) * 301029 / 1000000 + 1;
+    const std::uint64_t mostDigits = bits * 301030 / 1000000 + 1;
+    return significantDigits < fewestDigits || significantDigits > mostDigits;
+}
+
+EvaluationStatus BacktrackingMachine::readCapturedInteger(std::uint32_t group, CaptureConversion conversion, BigInteger& value)
+{
+    constexpr std::size_t lengthReadDirectly = 18;
+    const std::size_t start = captures[2 * group];
+    const std::size_t end = captures[2 * group + 1];
+    const std::string_view captured = end >= start ? subject.substr(start, end - start) : std::string_view{};
+    const bool hexadecimal = conversion == CaptureConversion::Hexadecimal;
+    const auto parse = [&](std::string_view text, BigInteger& parsed) {
+        return hexadecimal ? Arithmetic::parseHexadecimal(text, parsed) : Arithmetic::parseDecimal(text, conversion == CaptureConversion::SignedDecimal, parsed);
+    };
+    if (captured.size() <= lengthReadDirectly) {
+        return parse(captured, value);
+    }
+    ParsedCapture& known = parsedCaptures[group];
+    const std::size_t digitsPerStep = hexadecimal ? 7 : 9;
+    if (known.start == start && known.conversion == conversion && end != known.end && std::max(end, known.end) - std::min(end, known.end) <= digitsPerStep) {
+        const std::size_t step = std::max(end, known.end) - std::min(end, known.end);
+        Integer scale = 1;
+        for (std::size_t digit = 0; digit < step; ++digit) {
+            scale *= hexadecimal ? 16 : 10;
+        }
+        const bool negative = known.value.isNegative();
+        BigInteger magnitude = known.value.absolute();
+        if (end < known.end) {
+            BigInteger::divideFloored(magnitude, BigInteger(scale), &magnitude, nullptr);
+            known.value = negative ? magnitude.negated() : std::move(magnitude);
+            known.end = end;
+            value = known.value;
+            return EvaluationStatus::Valid;
+        }
+        Integer appended = 0;
+        const std::string_view appendedDigits = subject.substr(known.end, end - known.end);
+        if ((hexadecimal ? Arithmetic::parseHexadecimal(appendedDigits, appended) : Arithmetic::parseDecimal(appendedDigits, false, appended)) == EvaluationStatus::Valid) {
+            std::optional<BigInteger> scaled = BigInteger::product(magnitude, BigInteger(scale));
+            std::optional<BigInteger> grown = scaled ? BigInteger::sum(*scaled, BigInteger(appended)) : std::nullopt;
+            if (!grown) {
+                return EvaluationStatus::IntegerTooLarge;
+            }
+            known.value = negative ? grown->negated() : std::move(*grown);
+            known.end = end;
+            value = known.value;
+            return EvaluationStatus::Valid;
+        }
+    }
+    if (known.start == start && known.conversion == conversion && known.end == end) {
+        value = known.value;
+        return EvaluationStatus::Valid;
+    }
+    const EvaluationStatus status = parse(captured, value);
+    if (status == EvaluationStatus::Valid) {
+        known.start = start;
+        known.end = end;
+        known.conversion = conversion;
+        known.value = value;
+    }
+    return status;
+}
+
 template <bool RecordFailures>
 bool BacktrackingMachine::bindCapture(const Instruction& instruction, std::size_t position, ProgramCounter pc)
 {
@@ -1257,17 +1357,34 @@ bool BacktrackingMachine::bindCapture(const Instruction& instruction, std::size_
         }
         return bindings.bindText(variable, captured) || reportFailure(FailureKind::ConstraintRejected, EvaluationStatus::Valid);
     }
-    Integer value = 0;
-    const EvaluationStatus parsed = conversion == CaptureConversion::Hexadecimal
-        ? Arithmetic::parseHexadecimal(captured, value)
-        : Arithmetic::parseDecimal(captured, conversion == CaptureConversion::SignedDecimal, value);
+    Integer narrowValue = 0;
+    const EvaluationStatus narrowStatus = conversion == CaptureConversion::Hexadecimal
+        ? Arithmetic::parseHexadecimal(captured, narrowValue)
+        : Arithmetic::parseDecimal(captured, conversion == CaptureConversion::SignedDecimal, narrowValue);
+    if (narrowStatus == EvaluationStatus::Valid) {
+        if (bindings.isBound(variable)) {
+            const BigInteger& bound = bindings.valueOf(variable);
+            return (bound.fitsInteger() && bound.integer() == narrowValue) || reportFailure(FailureKind::CaptureConflict, EvaluationStatus::Valid);
+        }
+        return bindings.bind(variable, narrowValue) || reportFailure(FailureKind::ConstraintRejected, EvaluationStatus::Valid);
+    }
+    if (narrowStatus != EvaluationStatus::Overflow) {
+        return reportFailure(FailureKind::CaptureNotANumber, narrowStatus);
+    }
+    if constexpr (!RecordFailures) {
+        if (bindings.isBound(variable) && digitCountExcludes(captured, conversion, bindings.valueOf(variable))) {
+            return false;
+        }
+    }
+    BigInteger value;
+    const EvaluationStatus parsed = readCapturedInteger(instruction.operand, conversion, value);
     if (parsed != EvaluationStatus::Valid) {
         return reportFailure(FailureKind::CaptureNotANumber, parsed);
     }
     if (bindings.isBound(variable)) {
         return bindings.valueOf(variable) == value || reportFailure(FailureKind::CaptureConflict, EvaluationStatus::Valid);
     }
-    return bindings.bind(variable, value) || reportFailure(FailureKind::ConstraintRejected, EvaluationStatus::Valid);
+    return bindings.bind(variable, std::move(value)) || reportFailure(FailureKind::ConstraintRejected, EvaluationStatus::Valid);
 }
 
 template <bool RecordFailures>
@@ -1320,17 +1437,23 @@ bool BacktrackingMachine::appendCapture(const Instruction& instruction, std::siz
         bindings.appendText(list, captured);
         return true;
     }
-    Integer value = 0;
-    const EvaluationStatus parsed = conversion == CaptureConversion::Hexadecimal
-        ? Arithmetic::parseHexadecimal(captured, value)
-        : Arithmetic::parseDecimal(captured, conversion == CaptureConversion::SignedDecimal, value);
+    Integer narrowValue = 0;
+    const EvaluationStatus narrowStatus = conversion == CaptureConversion::Hexadecimal
+        ? Arithmetic::parseHexadecimal(captured, narrowValue)
+        : Arithmetic::parseDecimal(captured, conversion == CaptureConversion::SignedDecimal, narrowValue);
+    if (narrowStatus == EvaluationStatus::Valid) {
+        bindings.append(list, narrowValue);
+        return true;
+    }
+    BigInteger value;
+    const EvaluationStatus parsed = narrowStatus == EvaluationStatus::Overflow ? readCapturedInteger(instruction.operand, conversion, value) : narrowStatus;
     if (parsed != EvaluationStatus::Valid) {
         if constexpr (RecordFailures) {
             recordFailure(FailureRecord{.kind = FailureKind::CaptureNotANumber, .position = position, .pc = pc, .variable = list, .status = parsed, .observedText = std::string(captured)});
         }
         return false;
     }
-    bindings.append(list, value);
+    bindings.append(list, std::move(value));
     return true;
 }
 
@@ -1599,7 +1722,7 @@ std::vector<VariableSnapshot> BacktrackingMachine::snapshotVariables() const
                 list.listSize = texts.size();
                 list.textListTail.assign(texts.end() - static_cast<std::ptrdiff_t>(std::min(texts.size(), snapshotListTail)), texts.end());
             } else {
-                const std::vector<Integer>& integers = bindings.integerListOf(variable);
+                const std::vector<BigInteger>& integers = bindings.integerListOf(variable);
                 list.listSize = integers.size();
                 list.integerListTail.assign(integers.end() - static_cast<std::ptrdiff_t>(std::min(integers.size(), snapshotListTail)), integers.end());
             }
@@ -1610,7 +1733,7 @@ std::vector<VariableSnapshot> BacktrackingMachine::snapshotVariables() const
             continue;
         }
         snapshot.push_back(VariableSnapshot{variable,
-            holdsText ? 0 : bindings.valueOf(variable),
+            holdsText ? BigInteger{} : bindings.valueOf(variable),
             holdsText ? std::string(bindings.textOf(variable)) : std::string{},
             bindings.deducingConstraintOf(variable)});
     }

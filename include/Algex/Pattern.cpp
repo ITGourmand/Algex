@@ -77,6 +77,15 @@ std::optional<Match> Pattern::matchWhole(std::string_view text, MatchLimits limi
     return matchFrom(text, machine, compiled);
 }
 
+std::optional<Match> Pattern::matchPrefix(std::string_view text, std::size_t from, MatchLimits limits) const
+{
+    BacktrackingMachine& machine = machineFor(compiled, limits);
+    if (!machine.matchPrefix(text, from)) {
+        return std::nullopt;
+    }
+    return matchFrom(text, machine, compiled);
+}
+
 std::optional<Match> Pattern::findFirst(std::string_view text, std::size_t from, MatchLimits limits) const
 {
     BacktrackingMachine& machine = machineFor(compiled, limits);
@@ -86,26 +95,27 @@ std::optional<Match> Pattern::findFirst(std::string_view text, std::size_t from,
     return matchFrom(text, machine, compiled);
 }
 
-std::vector<Match> Pattern::findAll(std::string_view text, MatchLimits limits) const
+std::vector<Match> Pattern::findAll(std::string_view text, MatchLimits limits, EmptyMatchContinuation continuation) const
 {
     std::vector<Match> matches;
-    MatchCursor cursor = findEach(text, 0, limits);
+    MatchCursor cursor = findEach(text, 0, limits, continuation);
     while (std::optional<Match> match = cursor.next()) {
         matches.push_back(std::move(*match));
     }
     return matches;
 }
 
-MatchCursor Pattern::findEach(std::string_view text, std::size_t from, MatchLimits limits) const
+MatchCursor Pattern::findEach(std::string_view text, std::size_t from, MatchLimits limits, EmptyMatchContinuation continuation) const
 {
-    return MatchCursor(compiled, text, from, limits);
+    return MatchCursor(compiled, text, from, limits, continuation);
 }
 
-MatchCursor::MatchCursor(std::shared_ptr<const CompiledPattern> compiledPattern, std::string_view text, std::size_t from, MatchLimits matchLimits)
+MatchCursor::MatchCursor(std::shared_ptr<const CompiledPattern> compiledPattern, std::string_view text, std::size_t from, MatchLimits matchLimits, EmptyMatchContinuation emptyMatchContinuation)
     : compiled(std::move(compiledPattern))
     , subject(text)
     , position(from)
     , limits(matchLimits)
+    , continuation(emptyMatchContinuation)
 {
 }
 
@@ -115,13 +125,15 @@ std::optional<Match> MatchCursor::next()
         return std::nullopt;
     }
     BacktrackingMachine& machine = machineFor(compiled, limits);
-    const SearchContinuation continuation = started ? SearchContinuation::ContinuesEnumeration : SearchContinuation::StartsEnumeration;
+    const SearchContinuation searchContinuation = started ? SearchContinuation::ContinuesEnumeration : SearchContinuation::StartsEnumeration;
     started = true;
-    if (!machine.searchFrom(subject, position, true, continuation)) {
+    if (!machine.searchFrom(subject, position, true, searchContinuation, emptyMatchForbiddenAt)) {
         position = subject.size() + 1;
         return std::nullopt;
     }
-    position = machine.matchEnd() == machine.matchStart() ? machine.matchEnd() + 1 : machine.matchEnd();
+    const bool empty = machine.matchEnd() == machine.matchStart();
+    position = empty && continuation == EmptyMatchContinuation::NextCharacter ? machine.matchEnd() + 1 : machine.matchEnd();
+    emptyMatchForbiddenAt = empty && continuation == EmptyMatchContinuation::SamePositionNonEmpty ? machine.matchEnd() : unsetPosition;
     return matchFrom(subject, machine, compiled);
 }
 

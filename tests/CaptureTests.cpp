@@ -121,15 +121,17 @@ ALGEX_TEST(Capture, TypesAreInferredOrDeclared)
     expectWhole(R"((?<t:int>\w+))", "t == 12", "1a", false);
 }
 
-ALGEX_TEST(Capture, NonNumbersAndOverflowsFailTheBinding)
+ALGEX_TEST(Capture, NonNumbersAndTooLargeNumbersFailTheBinding)
 {
     expectWhole(R"((?<n>\d*)x)", "n >= 0", "x", false);
-    expectWhole(R"((?<n>\d+))", "n > 0", "99999999999999999999", false);
+    expectWhole(R"((?<n>\d+))", "n > 0", "99999999999999999999", true);
     expectWhole(R"((?<n>\d+))", "n > 0", "9223372036854775807", true);
     const std::string empty = explanationOf(R"((?<n>\d*)x)", "n >= 0", "x");
     expectTrue(empty.contains(R"(read "", which is not a natural number)"), empty);
-    const std::string overflow = explanationOf(R"((?<n>\d+))", "n > 0", "99999999999999999999");
-    expectTrue(overflow.contains("too large for a 64-bit integer"), overflow);
+    const std::string tooLarge(20'000, '9');
+    expectWhole(R"((?<n>\d+))", "n > 0", tooLarge, false);
+    const std::string explanation = explanationOf(R"((?<n>\d+))", "n > 0", tooLarge);
+    expectTrue(explanation.contains("integer too large"), explanation);
 }
 
 ALGEX_TEST(Capture, UnreferencedNamedGroupsStayPlainCaptures)
