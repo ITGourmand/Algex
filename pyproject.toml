@@ -1,30 +1,18 @@
 [build-system]
-requires = ["scikit-build-core>=0.11", "nanobind>=2.13"]
+requires = ["scikit-build-core>=0.11", "nanobind>=2.9", "typing_extensions; python_version < '3.11'"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "algex"
 dynamic = ["version"]
-description = "Regular expressions extended with algebraic variables, typed captures and conditions"
-readme = "export/PYTHON/README.md"
-license = "MIT"
-requires-python = ">=3.9"
-keywords = ["regex", "regular-expression", "parser", "algebra"]
+description = "Algex for Python"
+readme = "README.md"
+requires-python = ">=3.10"
 classifiers = [
     "Programming Language :: C++",
     "Programming Language :: Python :: 3",
-    "Topic :: Text Processing",
     "Typing :: Typed",
 ]
-
-[project.urls]
-Homepage = "https://github.com/ITGourmand/Algex"
-Documentation = "https://itgourmand.github.io/Algex/docs/python.html"
-Playground = "https://itgourmand.github.io/Algex/"
-Issues = "https://github.com/ITGourmand/Algex/issues"
-
-[project.optional-dependencies]
-test = ["pytest"]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
@@ -33,13 +21,10 @@ cmake.source-dir = "export/PYTHON"
 wheel.packages = []
 wheel.py-api = "cp312"
 
-# The source distribution carries what the module needs, and builds with any C++23 compiler (pip install algex
-# where no wheel exists).
 [tool.scikit-build.sdist]
 exclude = [
-    "/.build", "/.envrc", "/.github", "/.gitignore", "/.vscode", "/assets", "/dist", "/docs", "/export/WEB",
-    "/src", "/tests", "/CONTRIBUTING.md", "/Makefile", "/README.md", "/flake.lock", "/flake.nix",
-    "__pycache__", ".pytest_cache",
+    "/.build", "/.direnv", "/.envrc", "/.github", "/.gitignore", "/.vscode", "/assets", "/dist", "/export/WEB",
+    "/src", "/tests", "/Makefile", "/flake.lock", "/flake.nix", "__pycache__",
 ]
 
 # Visual Studio 2026 needs CMake 4.2; pip fetches it when the installed one is older.
@@ -55,8 +40,7 @@ regex = '(?P<value>\d+\.\d+\.\d+\S*)'
 [tool.cibuildwheel]
 build-verbosity = 1
 skip = ["*-win32", "*_i686"]
-test-requires = ["pytest"]
-test-command = "pytest -q {package}/export/PYTHON/tests"
+test-command = "python -m unittest discover -s {package}/export/PYTHON/tests"
 
 [tool.cibuildwheel.macos.environment]
 MACOSX_DEPLOYMENT_TARGET = "14.0"
@@ -64,8 +48,3 @@ MACOSX_DEPLOYMENT_TARGET = "14.0"
 # The newest Visual Studio on the machine (CMake's default), with its clang-cl toolset.
 [tool.cibuildwheel.windows.environment]
 CMAKE_GENERATOR_TOOLSET = "ClangCL"
-
-# Pyodide (PEP 783): one Python per platform tag, so no stable ABI.
-[[tool.cibuildwheel.overrides]]
-select = "*pyodide*"
-config-settings = { "wheel.py-api" = "" }

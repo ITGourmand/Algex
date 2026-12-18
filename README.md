@@ -1,75 +1,122 @@
-# Algex — algebraic regular expressions (C++26)
+# Algex
 
-[![CI](https://github.com/ITGourmand/Algex/actions/workflows/ci.yml/badge.svg)](https://github.com/ITGourmand/Algex/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ITGourmand/Algex)](https://github.com/ITGourmand/Algex/releases)
-[![PyPI](https://img.shields.io/pypi/v/algex)](https://pypi.org/project/algex/)
-[![npm](https://img.shields.io/npm/v/algex)](https://www.npmjs.com/package/algex)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Playground](https://img.shields.io/badge/playground-online-b5175d)](https://itgourmand.github.io/Algex/)
+A small pattern language: regular expressions, named rules, and repetitions whose counts are variables tied by
+linear conditions.
 
-Algex keeps the syntax of regular expressions and adds **variables**: integers measured on repetition counts,
-numbers and texts read by named groups, plus **algebraic conditions** on them. A classic regex is still valid; an Algex
-pattern can also describe what no regex can:
-
-```text
-a{n}b{n}c{n}                       aⁿbⁿcⁿ (neither regular nor context-free)
-a{n}b{m}a{p}  where  p == n + m    the last block is as long as the first two together
-((\w+,){c}\w+\n){r}                a CSV whose lines all have the same number of columns
-.{n}(?{ isPrime(n) })              texts whose length is a prime number
-(?<n>\d+):.{n},                    a netstring: the number read sets the length of what follows
-(?<a>\d+)\+(?<b>\d+)=(?<c>\d+)     with c == a + b: additions that are correct
-(?<w>[a-z]+)-\k{reverse(w)}        a word, a dash, then the same word reversed
-(?:(?<n[]>\d+):.{n},)*             a list of netstrings, each with its own length
-\((?:[^()]|(?R))*\)                balanced parentheses (recursion)
-(?:(?<o[]>[(\[{])|(?<c[]>[)\]}])(?{ contains("()[]{}", o + c) })(?<-o>)|[^()\[\]{}])*
-                                   with count(o) == 0: (), [] and {} nested correctly, with a stack
+```
+S   = '(' S ')' S | ''                              # balanced parentheses
+ABC = 'a'{n} 'b'{n} 'c'{n}                          # three blocks of the same length
+SUM = 'a'{n} 'b'{m} 'a'{p} where p == n + m         # a block as long as the two before it
 ```
 
-On top of matching, Algex **explains failures**, **generates examples** and **counter-examples**, and ships an
-`algex` command that works like `grep`, a **Python** module and a **WebAssembly** build with a playground that runs in
-the browser: [try it](https://itgourmand.github.io/Algex/).
+The aim is a kernel that is very small, a meaning that is written down, and guarantees that are known. Power is not
+the aim: the language is not Turing-complete, and whether a pattern accepts a word is always decidable.
 
-## Install
+This is a restart from an empty page. An earlier prototype of Algex had a Perl-like syntax and a broader scope;
+none of its syntax or architecture is kept.
 
-| For | Get it |
+## A pattern in C++
+
+```cpp
+#include "Algex/Algex.hpp"
+
+#include <print>
+#include <string_view>
+
+int main()
+{
+    constexpr std::string_view source = "SUM = 'a'{n} 'b'{m} 'a'{p} where p == n + m";
+    const auto pattern = Algex::Pattern::compile(source);
+    if (!pattern) {
+        for (const Algex::Diagnostic& diagnostic : pattern.error()) {
+            std::println("{}", Algex::describeDiagnostic(diagnostic, source));
+        }
+        return 1;
+    }
+    std::println("{}", pattern->accepts("aabaaa"));   // true
+    std::println("{}", pattern->accepts("aabaa"));    // false
+    std::print("{}", pattern->describeKernel());      // SUM = 'a'{n} 'b'{m} 'a'{p} where -n - m + p <= 0 and n + m - p <= 0
+}
+```
+
+`src/main.cpp` is a demonstration: once built, `.build/Native/linux/bin/Algex` (`macos` or `windows` in place of
+`linux` on those systems) shows five patterns, their kernel and what they accept.
+
+## The library
+
+Everything is in `include/Algex/`, headers and sources side by side.
+
+| File | Role |
 |---|---|
-| Command line | `algex` for Linux (fully static, x86-64 and ARM64), macOS and Windows, in the [releases](https://github.com/ITGourmand/Algex/releases) |
-| Python 3.9+ | `pip install algex`: wheels for Linux, macOS, Windows and Pyodide, or the source |
-| JavaScript | `npm install algex` (browsers and Node.js 18+) |
-| C++26 | `libAlgex.a` and `include/Algex/` in the releases, or build from source |
+| `Kernel` | the five expressions, the conditions, the rules; the well-formedness check; the kernel printed as text |
+| `PatternLexer`, `PatternParser`, `PatternSyntax` | the pattern text read into a tree, sugar included |
+| `KernelTranslator` | the sugar rewritten into the kernel, and the static rules |
+| `ReferenceRecognizer` | the equations of the semantics, applied to one word |
+| `LinearConstraintSolver` | whether a linear condition has a solution in the natural numbers |
+| `Pattern` | the three of them behind `compile` and `accepts` |
+| `CharacterSet`, `Utf8`, `LinearExpression`, `Integer`, `Diagnostic`, `SourceSpan` | what the others stand on |
 
-```python
-import algex
-
-netstring = algex.compile(r"(?<n>\d+):(?<data>.{n}),")
-netstring.search("xx 3:été,").variables              # {'n': 3}
-print(algex.compile(r"(?<a>\d+)\+(?<b>\d+)=(?<c>\d+)", where="c == a + b").explain("12+30=43"))
-```
-
-## Documentation
-
-The full documentation is online, next to the playground, at
-**[itgourmand.github.io/Algex/docs](https://itgourmand.github.io/Algex/docs/)**, and in [`docs/`](docs/):
-
-- [Syntax](docs/syntax.md): classic regexes, algebraic quantifiers, conditions, captured variables, lists and
-  recursion, the Unicode mode, what the compiler checks
-- [The algex command](docs/command-line.md), [Python](docs/python.md), [JavaScript and WebAssembly](docs/javascript.md)
-  and [C++](docs/cpp.md) APIs
-- [Building from source](docs/building.md), [How it works](docs/internals.md),
-  [Continuous integration and releases](docs/releasing.md), [Known limits and leads](docs/limits.md)
-
-## Building
+## Build and test
 
 ```sh
-nix develop             # or direnv allow: every toolchain (g++, MinGW, Wine, Python, Emscripten, Node)
-make                    # Linux, Windows, Python and WebAssembly
-make test               # every suite
-make docs               # the documentation site, in .build/site/docs
+nix develop          # or: direnv allow. Without Nix: GCC 14 or later, or Clang 18 with libc++
+make                 # everything this machine can build
+make test            # builds, then runs every test suite
+make benchmark       # builds, then prints the timings of the reference recognizer
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change.
+These are all the commands, with `make linux`, `make windows` and `make macos` to build the programs for one system
+only; the top of the `Makefile` lists them with their options. `make` builds these parts, and `make test` tests them:
 
-## License
+| Part | Output | Tests |
+|---|---|---|
+| `linux` or `macos`, this system | `.build/Native/<system>/bin`: the program, `libAlgex.a`, the test runner, the benchmarks | `tests/*.cpp` |
+| `windows` | the same in `.build/Native/windows/bin`, cross-compiled with MinGW | `tests/*.cpp`, through Wine |
+| `python` | `.build/Python/<host>/bin/algex` (with type stubs) | `export/PYTHON/tests` |
+| `web` | `.build/Web/<host>/bin/algex.mjs` (the WebAssembly inside) and `package.json` | `export/WEB/tests`, under Node |
 
-[MIT](LICENSE): use, copy, modify, publish, distribute, sublicense and sell, provided the copyright and license notice
-stay with the copies.
+A part whose tool this machine lacks is skipped with a message; `nix develop` on x86-64 Linux has every tool.
+
+| Option | Effect |
+|---|---|
+| `DEBUG=1` | `-O0 -g3` with sanitizers, in `.build/Native/<system>-debug`; `make DEBUG=1 test` takes a few minutes |
+| `ONLY="linux python"` | `make` and `make test` cover only the parts named, and a tool they lack is an error instead of a skipped part (what the CI uses) |
+| `FILTER=text` | `make test` runs only the C++ tests whose name holds the text |
+| `V=1` | shows the commands |
+
+`rm -rf .build` starts again from nothing. `nix build` and `nix flake check` give the program and the library, after
+the C++ tests.
+
+Compiler flags: `-std=gnu++26 -O3 -Wall -Wextra -Wpedantic -Werror` (`gnu++2c` with Clang and Emscripten). The tools
+can be chosen with `LINUX_CXX`, `MACOS_CXX`, `WINDOWS_CXX`, `PYTHON`, `EMXX` and `NODE`, for example
+`make LINUX_CXX=g++-14`. The file `VERSION` sets `PROJECT_VERSION`; the release workflow writes it.
+
+## Layout
+
+```
+docs/                        the semantics, the syntax, the decisions, the theory, the reference recognizer
+include/Algex/               the library (.hpp and .cpp)
+include/<Dependency>/<os>/   prebuilt dependencies, if any: include/, lib/, bin/ (none today)
+src/main.cpp                 a demonstration program
+tests/                       *.cpp (C++ tests), tools/ (test runner and helpers), bench/ (one program per file)
+export/PYTHON/               Bindings.cpp (nanobind), algex/ (the package), tests/
+export/WEB/                  Bindings.cpp (embind), package.json, tests/
+assets/                      app.rc (Windows version information)
+.build/{Native,Python,Web}/{linux,windows,macos}/{bin,obj}
+.github/                     CI, releases, Dependabot
+pyproject.toml               the pip package (export/PYTHON/CMakeLists.txt builds the module)
+```
+
+A test is any `TEST_CASE(name) { ... }` in a `tests/*.cpp` file; a benchmark is any `tests/bench/*.cpp` with its
+own `main`.
+
+## CI and releases
+
+- **CI** (`.github/workflows/ci.yml`), on every push and pull request: native builds and tests on Linux x86-64 and
+  ARM64 (also with sanitizers), macOS ARM64 and Windows (MSYS2), Python built by the Makefile and installed by pip,
+  WebAssembly under Node, the whole Nix toolchain, and lint.
+- **Release** (`.github/workflows/release.yml`): Actions > Release > Run workflow. `bump: auto` reads the commits
+  since the last tag as Conventional Commits (`feat!:` or `BREAKING CHANGE:` → major, `feat:` → minor, anything else
+  → patch), writes `VERSION`, tags, builds, tests, and publishes a GitHub release.
+- **PyPI and npm** are published only when the repository variables `PUBLISH_PYPI` and `PUBLISH_NPM` are `true`.
+  The bindings are placeholders for now: leave both off until they expose the language.

@@ -1,6 +1,7 @@
 .build/
 .direnv/
-dist/
-gmon.out
+result
+result-*
 __pycache__/
-.pytest_cache/
+node_modules/
+dist/

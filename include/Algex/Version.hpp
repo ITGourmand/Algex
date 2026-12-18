@@ -4,6 +4,6 @@
 
 namespace Algex {
 
-std::string_view libraryVersion();
+[[nodiscard]] std::string_view libraryVersion();
 
 }

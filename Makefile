@@ -1,393 +1,383 @@
-PROJECT := Algex
-TMPDIR := $(firstword $(wildcard $(TMPDIR)) /tmp)
-export TMPDIR
+# Builds the project of include/<Project>/ for Linux, Windows and macOS, its Python package and its WebAssembly module.
+#
+#   make                     everything this machine can build
+#   make linux               the programs for one system only; also: make windows, make macos
+#   make test                builds, then runs every test suite
+#   make benchmark           builds, then runs the programs of tests/bench
+#   make rename NAME=New     gives the project another name, in the files and in their names
+#
+# Options, with any of these commands:
+#   DEBUG=1                  -O0 -g3 with sanitizers, in .build/Native/<system>-debug
+#   ONLY="linux python"      the parts that "make" and "make test" cover, among: linux windows macos python web.
+#                            Without it, a part this machine cannot build is skipped; named here, it is an error.
+#   FILTER=text              "make test" runs only the C++ tests whose name holds this text
+#   V=1                      shows the commands
+#   LINUX_CXX MACOS_CXX WINDOWS_CXX PYTHON EMXX NODE WINE     the tools
+#
+# Prebuilt dependencies: include/<Dependency>/<os>/{bin,include,lib}, <os> being linux, windows, macos or web.
 
-ifeq ($(TARGET_OS),)
-
-all: linux windows python web
-
-linux windows macos:
-	@$(MAKE) TARGET_OS=$@
-
-ifeq ($(SANITIZE)$(VARIANT),)
-test:
-	@$(MAKE) TARGET_OS=linux test
-	@$(MAKE) TARGET_OS=windows test
-	@$(MAKE) TARGET_OS=linux python-test
-	@$(MAKE) TARGET_OS=linux web-test
-	@$(MAKE) TARGET_OS=linux docs-test
-else
-test:
-	@$(MAKE) TARGET_OS=linux test
-endif
-
-bench python web python-test web-test compile-commands docs docs-test:
-	@$(MAKE) TARGET_OS=linux $@
-
-clean:
-	@$(MAKE) TARGET_OS=linux clean
-	@$(MAKE) TARGET_OS=windows clean
-
-.PHONY: all linux windows macos test bench python web python-test web-test compile-commands docs docs-test clean
-
-else
-
-VERSION      := $(shell cat VERSION 2>/dev/null || echo dev)
-BUILD_FLAVOR := $(TARGET_OS)$(if $(SANITIZE),-sanitize,)$(if $(VARIANT),-$(VARIANT),)
-BUILD_DIR  := .build/$(BUILD_FLAVOR)
-OBJ_DIR    := $(BUILD_DIR)/obj
-BIN_DIR    := $(BUILD_DIR)/bin
-SRC_DIR    := src
-INC_DIR    := include
-LIB_DIR    := $(INC_DIR)/$(PROJECT)
-TEST_DIR   := tests
-BENCH_DIR  := $(TEST_DIR)/bench
-TOOLS_DIR  := $(TEST_DIR)/tools
-ASSETS_DIR := assets
-
-ifeq ($(TARGET_OS), windows)
-    CC := x86_64-w64-mingw32-g++
-    WINDRES := x86_64-w64-mingw32-windres
-    AR := x86_64-w64-mingw32-ar
-    EXE_EXT := .exe
-    CFLAGS := -std=gnu++26 -O3 -Wall -Wextra -Wpedantic -Werror -I$(INC_DIR) -DWIN32 -D_WINDOWS
-    LDFLAGS := -static -static-libgcc -static-libstdc++ -lstdc++exp
-    ifneq ($(OS),Windows_NT)
-        WINE ?= $(firstword $(shell command -v wine wine64 2>/dev/null))
-    endif
-else ifeq ($(TARGET_OS), linux)
-    CC := g++
-    WINDRES :=
-    AR := ar
-    EXE_EXT :=
-    CFLAGS := -std=gnu++26 -O3 -Wall -Wextra -Wpedantic -Werror -I$(INC_DIR)
-    STATIC_SEARCH_PATH := $(if $(ALGEX_STATIC_LIBC_DIR),-L$(ALGEX_STATIC_LIBC_DIR),)
-    STATIC_LINKING := $(shell printf 'int main() {}\n' | $(CC) -x c++ -static $(STATIC_SEARCH_PATH) -o /dev/null - > /dev/null 2>&1 && echo yes)
-    LDFLAGS := $(if $(STATIC_LINKING),-static $(STATIC_SEARCH_PATH),-static-libgcc -static-libstdc++) -lpthread
-    LINKAGE := $(if $(STATIC_LINKING),fully static,static C++ runtime: install the static C library for a fully static build)
-else ifeq ($(TARGET_OS), macos)
-    CC := clang++
-    WINDRES :=
-    AR := ar
-    EXE_EXT :=
-    MACOS_MINIMUM_VERSION ?= 14.0
-    CFLAGS := -std=gnu++2c -O3 -Wall -Wextra -Wpedantic -Werror -I$(INC_DIR) -mmacosx-version-min=$(MACOS_MINIMUM_VERSION)
-    LDFLAGS := -mmacosx-version-min=$(MACOS_MINIMUM_VERSION)
-    LINKAGE := only system libraries, macOS $(MACOS_MINIMUM_VERSION) or later
-else
-    $(error Unknown TARGET_OS. Use "linux", "windows" or "macos")
-endif
-
-ifneq ($(SANITIZE),)
-    CFLAGS := $(filter-out -O3,$(CFLAGS)) -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
-    LDFLAGS := $(filter-out -static -static-libgcc -static-libstdc++ $(STATIC_SEARCH_PATH),$(LDFLAGS)) -fsanitize=address,undefined
-endif
-
-ifeq ($(VARIANT), always-dfa)
-    CFLAGS += -DALGEX_ALWAYS_USE_DFA=1
-else ifeq ($(VARIANT), eager-memo)
-    CFLAGS += -DALGEX_MEMO_ACTIVATION_BASE=1 -DALGEX_MEMO_ACTIVATION_PER_BYTE=0
-else ifneq ($(VARIANT),)
-    $(error Unknown VARIANT. Use "always-dfa" or "eager-memo")
-endif
-
-DEPFLAGS := -MMD -MP
-VERSION_FLAGS := -DALGEX_VERSION=\"$(VERSION)\"
-VERSION_FILE := $(wildcard VERSION)
-
-LIB_SRCS    := $(wildcard $(LIB_DIR)/*.cpp)
-LIB_OBJS    := $(patsubst $(INC_DIR)/%.cpp,$(OBJ_DIR)/inc/%.o,$(LIB_SRCS))
-LIB_ARCHIVE := $(BIN_DIR)/lib$(PROJECT).a
-
-APP_SRCS    := $(wildcard $(SRC_DIR)/*.cpp)
-STEMS       := $(patsubst $(SRC_DIR)/%.cpp,%,$(APP_SRCS))
-
-TEST_SRCS   := $(wildcard $(TEST_DIR)/*.cpp) $(wildcard $(TOOLS_DIR)/*.cpp)
-TEST_OBJS   := $(patsubst $(TEST_DIR)/%.cpp,$(OBJ_DIR)/tests/%.o,$(TEST_SRCS))
-TEST_BIN    := $(BIN_DIR)/$(PROJECT)Tests$(EXE_EXT)
-
-BENCH_SRCS  := $(wildcard $(BENCH_DIR)/*.cpp)
-BENCH_STEMS := $(patsubst $(BENCH_DIR)/%.cpp,%,$(BENCH_SRCS))
-BENCH_BINS  := $(BENCH_STEMS:%=$(BIN_DIR)/%$(EXE_EXT))
-
-PYTHON ?= python3
-EMXX   ?= em++
-EMXX_MINIMUM_VERSION := 4.0.0
+INC_DIR           := include
+SRC_DIR           := src
+TEST_DIR          := tests
+BENCH_DIR         := $(TEST_DIR)/bench
+ASSETS_DIR        := assets
 PYTHON_EXPORT_DIR := export/PYTHON
 WEB_EXPORT_DIR    := export/WEB
-BUILDS_EXPORTS    := $(if $(filter linux,$(TARGET_OS)),$(if $(SANITIZE)$(VARIANT),,yes),)
+OPERATING_SYSTEMS := linux windows macos
+Q                 := $(if $(V),,@)
 
-ifeq ($(TARGET_OS), linux)
-    PYTHON_CONFIGURATION := $(shell $(PYTHON) -c "import nanobind, os, sys, sysconfig; free = bool(sysconfig.get_config_var('Py_GIL_DISABLED')); print(os.path.dirname(nanobind.__file__), sysconfig.get_paths()['include'], sysconfig.get_config_var('EXT_SUFFIX'), int(sys.version_info >= (3, 12) and not free), int(free))" 2>/dev/null)
-    EMXX_VERSION := $(shell $(EMXX) -dumpversion 2>/dev/null)
-    NODE := $(or $(NODE),$(shell command -v node 2>/dev/null))
+ifeq ($(OS),Windows_NT)
+    HOST_OS := windows
+else
+    HOST_KERNEL := $(shell uname -s)
+    HOST_OS := $(if $(filter Linux,$(HOST_KERNEL)),linux,$(if $(filter Darwin,$(HOST_KERNEL)),macos,unknown))
 endif
-NANOBIND_DIR      := $(word 1,$(PYTHON_CONFIGURATION))
-PYTHON_INCLUDE    := $(word 2,$(PYTHON_CONFIGURATION))
-PYTHON_STABLE_ABI := $(filter 1,$(word 4,$(PYTHON_CONFIGURATION)))
-PYTHON_EXT_SUFFIX := $(if $(PYTHON_STABLE_ABI),.abi3.so,$(word 3,$(PYTHON_CONFIGURATION)))
-PYTHON_ABI_FLAGS  := $(if $(PYTHON_STABLE_ABI),-DPy_LIMITED_API=0x030C0000,) $(if $(filter 1,$(word 5,$(PYTHON_CONFIGURATION))),-DNB_FREE_THREADED,)
-EMXX_USABLE       := $(if $(EMXX_VERSION),$(shell printf '%s\n%s\n' $(EMXX_MINIMUM_VERSION) $(EMXX_VERSION) | sort -V -C && echo yes),)
+# The system the native rules build for. Only this Makefile sets it, when it builds for another system than this one.
+TARGET_OS ?= $(HOST_OS)
+ifeq ($(filter $(TARGET_OS),$(OPERATING_SYSTEMS)),)
+    $(error TARGET_OS must be linux, windows or macos, not "$(TARGET_OS)")
+endif
 
-PYTHON_BUILD_DIR   := $(BUILD_DIR)/python
-PYTHON_PACKAGE_DIR := $(PYTHON_BUILD_DIR)/algex
-PYTHON_MODULE      := $(PYTHON_PACKAGE_DIR)/_algex$(PYTHON_EXT_SUFFIX)
-PYTHON_STUB        := $(PYTHON_PACKAGE_DIR)/_algex.pyi
-PYTHON_PACKAGE_FILES := $(patsubst $(PYTHON_EXPORT_DIR)/algex/%,$(PYTHON_PACKAGE_DIR)/%,$(wildcard $(PYTHON_EXPORT_DIR)/algex/*.py $(PYTHON_EXPORT_DIR)/algex/py.typed))
-PYTHON_PIC_OBJS    := $(patsubst $(INC_DIR)/%.cpp,$(OBJ_DIR)/pic/%.o,$(LIB_SRCS))
-PYTHON_ABI_KEY     := $(if $(PYTHON_CONFIGURATION),$(shell printf '%s' '$(PYTHON_CONFIGURATION)' | cksum | cut -d' ' -f1),none)
-PYTHON_BINDING_OBJ := $(OBJ_DIR)/python-$(PYTHON_ABI_KEY)/AlgexPython.o
-NANOBIND_OBJ       := $(OBJ_DIR)/python-$(PYTHON_ABI_KEY)/nanobind.o
-PIC_FLAGS          := -fPIC -fvisibility=hidden -fvisibility-inlines-hidden
-NANOBIND_FLAGS     := -std=c++17 -O3 -fPIC -fvisibility=hidden -fno-strict-aliasing -ffunction-sections -fdata-sections -DNB_BUILD -DNB_COMPACT_ASSERTIONS -DNDEBUG \
-                      $(PYTHON_ABI_FLAGS) -I$(NANOBIND_DIR)/include -I$(NANOBIND_DIR)/ext/robin_map/include -isystem $(PYTHON_INCLUDE)
-PYTHON_MODULE_LDFLAGS := -shared -Wl,--gc-sections -static-libgcc -static-libstdc++ -Wl,--exclude-libs,ALL -Wl,--version-script=$(PYTHON_EXPORT_DIR)/AlgexPython.symbols
+INCLUDE_FOLDERS := $(patsubst $(INC_DIR)/%/,%,$(wildcard $(INC_DIR)/*/))
+DEPENDENCIES    := $(foreach folder,$(INCLUDE_FOLDERS),$(if $(wildcard $(addprefix $(INC_DIR)/$(folder)/,$(OPERATING_SYSTEMS) web)),$(folder)))
+PROJECT         := $(filter-out $(DEPENDENCIES),$(INCLUDE_FOLDERS))
+ifneq ($(words $(PROJECT)),1)
+    $(error include/ must hold exactly one project folder, found "$(PROJECT)"; dependencies go in include/<Dependency>/<os>/)
+endif
+MODULE       := $(shell printf '%s' '$(PROJECT)' | tr '[:upper:]' '[:lower:]')
+VERSION_FILE := $(wildcard VERSION)
+VERSION      := $(if $(VERSION_FILE),$(shell cat VERSION),0.0.0)
+DEFINES      := -DPROJECT_VERSION=\"$(VERSION)\"
+WARNINGS     := -Wall -Wextra -Wpedantic -Werror
 
-WEB_BUILD_DIR := .build/web
-WEB_OBJ_DIR   := $(WEB_BUILD_DIR)/obj
-WEB_BIN_DIR   := $(WEB_BUILD_DIR)/bin
-WEB_OBJS      := $(patsubst $(INC_DIR)/%.cpp,$(WEB_OBJ_DIR)/inc/%.o,$(LIB_SRCS)) $(WEB_OBJ_DIR)/AlgexWeb.o
-WEB_CORE      := $(WEB_BIN_DIR)/algex-core.mjs
-WEB_FILES     := $(patsubst $(WEB_EXPORT_DIR)/%,$(WEB_BIN_DIR)/%,$(wildcard $(WEB_EXPORT_DIR)/*.mjs $(WEB_EXPORT_DIR)/*.d.mts)) \
-                 $(patsubst $(WEB_EXPORT_DIR)/playground/%,$(WEB_BIN_DIR)/%,$(wildcard $(WEB_EXPORT_DIR)/playground/*))
-WEB_PLAYGROUND   := $(WEB_BIN_DIR)/algex-playground.html
-WEB_PACKAGE_JSON := $(WEB_BIN_DIR)/package.json
-COMPILE_COMMANDS   := .build/compile_commands.json
-DOCS_SITE_DIR      := .build/site/docs
-EDITOR_CFLAGS      := $(filter-out -Werror,$(CFLAGS)) -DALGEX_VERSION=\\\"$(VERSION)\\\"
+LIBRARY_SOURCES := $(shell find $(INC_DIR)/$(PROJECT) -name '*.cpp')
+APP_SOURCES     := $(shell find $(SRC_DIR) -name '*.cpp')
+TEST_SOURCES    := $(shell find $(TEST_DIR) -path $(BENCH_DIR) -prune -o -name '*.cpp' -print)
+BENCH_SOURCES   := $(wildcard $(BENCH_DIR)/*.cpp)
 
-WEB_CFLAGS    := -std=gnu++2c -O3 -fwasm-exceptions -Wall -Wextra -Wpedantic -Werror -I$(INC_DIR)
-WEB_LDFLAGS   := -O3 -fwasm-exceptions -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createAlgexCore -sENVIRONMENT=web,worker,node -sSINGLE_FILE=1 \
-                 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sFILESYSTEM=0 -sEXPORTED_RUNTIME_METHODS=HEAPU8 -sEXPORTED_FUNCTIONS=_malloc,_free
+dependency_roots     = $(wildcard $(addsuffix /$(1),$(addprefix $(INC_DIR)/,$(DEPENDENCIES))))
+dependency_includes  = $(foreach root,$(1),$(if $(wildcard $(root)/include),-isystem $(root)/include))
+dependency_libraries = $(foreach root,$(1),$(wildcard $(addprefix $(root)/lib/,$(2))))
+dependency_runtime   = $(sort $(foreach root,$(1),$(wildcard $(root)/bin/*) $(wildcard $(addprefix $(root)/lib/,$(2)))))
+dependency_flags     = $(foreach root,$(1),$(subst @root@,$(root),$(shell cat $(root)/$(2) 2>/dev/null)))
+
+# ─── Native ──────────────────────────────────────────────────────────────────
+
+WINDOWS_CROSS_PREFIX := x86_64-w64-mingw32-
+
+LINUX_CXX   ?= g++
+MACOS_CXX   ?= clang++
+WINDOWS_CXX ?= $(if $(filter windows,$(HOST_OS)),,$(WINDOWS_CROSS_PREFIX))g++
+
+ifeq ($(TARGET_OS),linux)
+    NATIVE_CXX       := $(LINUX_CXX)
+    NATIVE_AR        := ar
+    CXX_STANDARD     ?= gnu++26
+    EXE              :=
+    OS_CXXFLAGS      :=
+    OS_LDFLAGS       := -Wl,-rpath,'$$ORIGIN' $(if $(DEBUG),,-static-libgcc -static-libstdc++)
+    LINK_GROUP_START := -Wl,--start-group
+    LINK_GROUP_END   := -Wl,--end-group
+    LIBRARY_PATTERNS := *.a *.so
+    RUNTIME_PATTERNS := *.so *.so.*
+else ifeq ($(TARGET_OS),macos)
+    NATIVE_CXX       := $(MACOS_CXX)
+    NATIVE_AR        := ar
+    CXX_STANDARD     ?= gnu++2c
+    MACOS_MINIMUM    ?= 14.0
+    EXE              :=
+    OS_CXXFLAGS      := -mmacosx-version-min=$(MACOS_MINIMUM)
+    OS_LDFLAGS       := -mmacosx-version-min=$(MACOS_MINIMUM) -Wl,-rpath,@executable_path
+    LIBRARY_PATTERNS := *.a *.dylib
+    RUNTIME_PATTERNS := *.dylib
+else
+    TOOL_PREFIX      := $(if $(filter windows,$(HOST_OS)),,$(WINDOWS_CROSS_PREFIX))
+    NATIVE_CXX       := $(WINDOWS_CXX)
+    NATIVE_AR        := $(TOOL_PREFIX)ar
+    WINDRES          := $(TOOL_PREFIX)windres
+    CXX_STANDARD     ?= gnu++26
+    EXE              := .exe
+    OS_CXXFLAGS      :=
+    STDCXXEXP        := $(shell $(NATIVE_CXX) -print-file-name=libstdc++exp.a 2>/dev/null)
+    OS_LDFLAGS       := -static -static-libgcc -static-libstdc++ $(if $(filter-out libstdc++exp.a,$(STDCXXEXP)),-lstdc++exp)
+    LINK_GROUP_START := -Wl,--start-group
+    LINK_GROUP_END   := -Wl,--end-group
+    LIBRARY_PATTERNS := *.a *.lib
+    RUNTIME_PATTERNS :=
+endif
+
+ifeq ($(DEBUG),)
+    OPTIMIZATION := -O3
+else
+    OPTIMIZATION := -O0 -g3 $(if $(filter windows,$(TARGET_OS)),,-fno-omit-frame-pointer -fsanitize=address,undefined)
+endif
+
+native_dir           = .build/Native/$(1)$(if $(DEBUG),-debug)
+test_runner_of       = $(call native_dir,$(1))/bin/$(PROJECT)Tests$(if $(filter windows,$(1)),.exe)
+NATIVE_DIR          := $(call native_dir,$(TARGET_OS))
+NATIVE_OBJ_DIR      := $(NATIVE_DIR)/obj
+NATIVE_BIN_DIR      := $(NATIVE_DIR)/bin
+NATIVE_DEPENDENCIES := $(call dependency_roots,$(TARGET_OS))
+NATIVE_DEPENDENCY_CXXFLAGS := $(call dependency_flags,$(NATIVE_DEPENDENCIES),compile-flags)
+NATIVE_CXXFLAGS     := -std=$(CXX_STANDARD) $(OPTIMIZATION) $(WARNINGS) $(OS_CXXFLAGS) -I$(INC_DIR) $(call dependency_includes,$(NATIVE_DEPENDENCIES)) $(NATIVE_DEPENDENCY_CXXFLAGS) $(DEFINES)
+NATIVE_LIBRARIES    := $(call dependency_libraries,$(NATIVE_DEPENDENCIES),$(LIBRARY_PATTERNS))
+NATIVE_LDLIBS       := $(if $(NATIVE_LIBRARIES),$(LINK_GROUP_START) $(NATIVE_LIBRARIES) $(LINK_GROUP_END)) $(call dependency_flags,$(NATIVE_DEPENDENCIES),link-flags)
+NATIVE_LDFLAGS      := $(if $(DEBUG),$(filter -fsanitize=%,$(OPTIMIZATION))) $(OS_LDFLAGS)
+NATIVE_RUNTIME      := $(call dependency_runtime,$(NATIVE_DEPENDENCIES),$(RUNTIME_PATTERNS))
+
+native_objects  = $(patsubst %.cpp,$(NATIVE_OBJ_DIR)/%.o,$(1))
+LIBRARY_OBJECTS := $(call native_objects,$(LIBRARY_SOURCES))
+APP_OBJECTS     := $(call native_objects,$(APP_SOURCES))
+TEST_OBJECTS    := $(call native_objects,$(TEST_SOURCES))
+BENCH_OBJECTS   := $(call native_objects,$(BENCH_SOURCES))
+RESOURCE_OBJECT := $(if $(filter windows,$(TARGET_OS)),$(patsubst $(ASSETS_DIR)/%.rc,$(NATIVE_OBJ_DIR)/$(ASSETS_DIR)/%.o,$(wildcard $(ASSETS_DIR)/app.rc)))
+
+LIBRARY       := $(NATIVE_BIN_DIR)/lib$(PROJECT).a
+APP           := $(NATIVE_BIN_DIR)/$(PROJECT)$(EXE)
+TEST_RUNNER   := $(call test_runner_of,$(TARGET_OS))
+BENCHMARKS    := $(patsubst $(BENCH_DIR)/%.cpp,$(NATIVE_BIN_DIR)/%$(EXE),$(BENCH_SOURCES))
+RUNTIME_FILES := $(addprefix $(NATIVE_BIN_DIR)/,$(notdir $(NATIVE_RUNTIME)))
+
+# Windows programs built on another system run through Wine.
+WINE     ?= $(firstword $(shell command -v wine wine64 2>/dev/null))
+WINE_RUN := WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" WINEPREFIX="$(abspath $(call native_dir,windows))/wine" $(WINE)
+
+NATIVE_TOOLCHAIN_ERROR := $(if $(filter $(TARGET_OS),$(HOST_OS) windows),,building for $(TARGET_OS) takes a $(TARGET_OS) machine)
+ifeq ($(NATIVE_TOOLCHAIN_ERROR),)
+    NATIVE_TOOLCHAIN_ERROR := $(if $(shell command -v $(firstword $(NATIVE_CXX)) 2>/dev/null),,$(firstword $(NATIVE_CXX)) not found: run inside "nix develop")
+endif
+
+# ─── Python (host only) ──────────────────────────────────────────────────────
+
+PYTHON       ?= python3
+PYTHON_QUERY := import nanobind, os, sys, sysconfig; \
+    setting = sysconfig.get_config_var; \
+    libs = os.path.join(sys.base_prefix, 'libs'); \
+    library = (setting('LDLIBRARY') or '').removeprefix('lib').split('.dll')[0] or f'python{sys.version_info[0]}{sys.version_info[1]}'; \
+    link = f'-L{libs if os.path.isdir(libs) else setting(\"LIBDIR\")} -l{library}' if os.name == 'nt' else ''; \
+    print(os.path.dirname(nanobind.__file__), sysconfig.get_paths()['include'], setting('EXT_SUFFIX'), int(bool(setting('Py_GIL_DISABLED'))), link)
+PYTHON_CONFIGURATION := $(if $(filter $(TARGET_OS),$(HOST_OS)),$(shell $(PYTHON) -c "$(PYTHON_QUERY)" 2>/dev/null))
+
+NANOBIND_DIR       := $(word 1,$(PYTHON_CONFIGURATION))
+PYTHON_INCLUDE     := $(word 2,$(PYTHON_CONFIGURATION))
+PYTHON_EXT_SUFFIX  := $(word 3,$(PYTHON_CONFIGURATION))
+PYTHON_ABI_FLAGS   := $(if $(filter 1,$(word 4,$(PYTHON_CONFIGURATION))),-DNB_FREE_THREADED)
+PYTHON_LINK        := $(wordlist 5,6,$(PYTHON_CONFIGURATION))
+PYTHON_DIR         := .build/Python/$(TARGET_OS)
+PYTHON_OBJ_DIR     := $(PYTHON_DIR)/obj
+PYTHON_BIN_DIR     := $(PYTHON_DIR)/bin
+PYTHON_PACKAGE_DIR := $(PYTHON_BIN_DIR)/$(MODULE)
+PYTHON_EXTENSION   := $(PYTHON_PACKAGE_DIR)/_$(MODULE)$(PYTHON_EXT_SUFFIX)
+PYTHON_STUBS       := $(PYTHON_PACKAGE_DIR)/_$(MODULE).pyi
+PYTHON_OBJECTS     := $(patsubst %.cpp,$(PYTHON_OBJ_DIR)/%.o,$(LIBRARY_SOURCES) $(wildcard $(PYTHON_EXPORT_DIR)/*.cpp))
+NANOBIND_OBJECT    := $(PYTHON_OBJ_DIR)/nanobind/nb_combined.o
+PYTHON_FILES       := $(patsubst $(PYTHON_EXPORT_DIR)/$(MODULE)/%,$(PYTHON_PACKAGE_DIR)/%,$(wildcard $(PYTHON_EXPORT_DIR)/$(MODULE)/*)) $(PYTHON_PACKAGE_DIR)/py.typed
+PYTHON_RUNTIME     := $(addprefix $(PYTHON_PACKAGE_DIR)/,$(notdir $(NATIVE_RUNTIME)))
+PYTHON_CXXFLAGS    := -std=$(CXX_STANDARD) -O3 $(WARNINGS) $(OS_CXXFLAGS) -fPIC -fvisibility=hidden $(PYTHON_ABI_FLAGS) -I$(INC_DIR) \
+                      $(call dependency_includes,$(NATIVE_DEPENDENCIES)) $(NATIVE_DEPENDENCY_CXXFLAGS) -isystem $(NANOBIND_DIR)/include -isystem $(PYTHON_INCLUDE) $(DEFINES)
+NANOBIND_CXXFLAGS  := -std=c++17 -O3 $(OS_CXXFLAGS) -fPIC -fvisibility=hidden -fno-strict-aliasing -DNB_BUILD -DNB_COMPACT_ASSERTIONS -DNDEBUG $(PYTHON_ABI_FLAGS) \
+                      -I$(NANOBIND_DIR)/include -I$(NANOBIND_DIR)/ext/robin_map/include -isystem $(PYTHON_INCLUDE)
+PYTHON_LDFLAGS.linux   := -shared -static-libgcc -static-libstdc++ -Wl,--exclude-libs,ALL -Wl,-rpath,'$$ORIGIN'
+PYTHON_LDFLAGS.macos   := -shared -undefined dynamic_lookup $(OS_LDFLAGS:@executable_path=@loader_path)
+PYTHON_LDFLAGS.windows := -shared -static -static-libgcc -static-libstdc++ $(PYTHON_LINK)
+PYTHON_OUTPUTS         := $(PYTHON_EXTENSION) $(PYTHON_FILES) $(PYTHON_STUBS) $(PYTHON_RUNTIME)
+
+# ─── WebAssembly (built on the host, into the host folder) ───────────────────
+
+EMXX             ?= em++
+NODE             ?= node
+WEB_CXX_STANDARD ?= gnu++2c
+WEB_DIR          := .build/Web/$(TARGET_OS)
+WEB_OBJ_DIR      := $(WEB_DIR)/obj
+WEB_BIN_DIR      := $(WEB_DIR)/bin
+WEB_DEPENDENCIES := $(call dependency_roots,web)
+WEB_OBJECTS      := $(patsubst %.cpp,$(WEB_OBJ_DIR)/%.o,$(LIBRARY_SOURCES) $(wildcard $(WEB_EXPORT_DIR)/*.cpp))
+WEB_MODULE       := $(WEB_BIN_DIR)/$(MODULE).mjs
+WEB_PACKAGE      := $(WEB_BIN_DIR)/package.json
+WEB_CXXFLAGS     := -std=$(WEB_CXX_STANDARD) -O3 -fwasm-exceptions $(WARNINGS) -I$(INC_DIR) $(call dependency_includes,$(WEB_DEPENDENCIES)) $(call dependency_flags,$(WEB_DEPENDENCIES),compile-flags) $(DEFINES)
+WEB_LDFLAGS      := -O3 -fwasm-exceptions -lembind -sMODULARIZE=1 -sEXPORT_ES6=1 -sSINGLE_FILE=1 -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH=1
+WEB_LDLIBS       := $(call dependency_libraries,$(WEB_DEPENDENCIES),*.a) $(call dependency_flags,$(WEB_DEPENDENCIES),link-flags)
+WEB_OUTPUTS      := $(WEB_MODULE) $(WEB_PACKAGE)
+
+# ─── The parts: linux, windows, macos, python, web ───────────────────────────
+
+# Why this machine cannot build a part, and why it cannot test it; empty when it can.
+BUILD_OBSTACLE.linux   := $(if $(filter linux,$(HOST_OS)),,it takes a Linux machine)
+BUILD_OBSTACLE.macos   := $(if $(filter macos,$(HOST_OS)),,it takes a macOS machine)
+BUILD_OBSTACLE.windows := $(if $(filter windows,$(HOST_OS)),,$(if $(shell command -v $(firstword $(WINDOWS_CXX)) 2>/dev/null),,$(firstword $(WINDOWS_CXX)) not found$(if $(filter linux,$(HOST_OS)),; "nix develop" provides it)))
+BUILD_OBSTACLE.python  := $(if $(NANOBIND_DIR),,$(PYTHON) cannot import nanobind; "nix develop" or "pip install nanobind" provides it)
+BUILD_OBSTACLE.web     := $(if $(shell command -v $(EMXX) 2>/dev/null),,$(EMXX) not found; "nix develop" provides it)
+TEST_OBSTACLE.windows  := $(if $(filter windows,$(HOST_OS)),,$(if $(WINE),,Wine not found; "nix develop" provides it on x86-64 Linux))
+TEST_OBSTACLE.web      := $(if $(shell command -v $(NODE) 2>/dev/null),,$(NODE) not found; "nix develop" provides it)
+
+EVERY_PART := $(OPERATING_SYSTEMS) python web
+ifneq ($(filter-out $(EVERY_PART),$(ONLY)),)
+    $(error ONLY takes parts among "$(EVERY_PART)", not "$(filter-out $(EVERY_PART),$(ONLY))")
+endif
+ifneq ($(ONLY),)
+    ifneq ($(filter all test,$(or $(MAKECMDGOALS),all)),)
+        $(foreach part,$(ONLY),$(if $(BUILD_OBSTACLE.$(part)),$(error ONLY names $(part), which this machine cannot build: $(BUILD_OBSTACLE.$(part)))))
+    endif
+    ifneq ($(filter test,$(MAKECMDGOALS)),)
+        $(foreach part,$(ONLY),$(if $(TEST_OBSTACLE.$(part)),$(error ONLY names $(part), which this machine cannot test: $(TEST_OBSTACLE.$(part)))))
+    endif
+endif
+
+PARTS          := $(or $(ONLY),$(foreach part,$(EVERY_PART),$(if $(BUILD_OBSTACLE.$(part)),,$(part))))
+SKIPPED_PARTS  := $(if $(ONLY),,$(foreach part,windows python web,$(if $(BUILD_OBSTACLE.$(part)),$(part))))
+UNTESTED_PARTS := $(foreach part,$(PARTS),$(if $(TEST_OBSTACLE.$(part)),$(part)))
+TESTED_PARTS   := $(filter-out $(UNTESTED_PARTS),$(PARTS))
+
+COMPILE_COMMANDS := .build/compile_commands.json
+editor_flags      = $(filter-out -Werror -DPROJECT_VERSION=%,$(1)) -DPROJECT_VERSION=\\\"$(VERSION)\\\"
+
+# ─── The commands ────────────────────────────────────────────────────────────
 
 .DEFAULT_GOAL := all
-all: $(STEMS:%=$(BIN_DIR)/%$(EXE_EXT)) $(LIB_ARCHIVE) $(if $(BUILDS_EXPORTS),$(COMPILE_COMMANDS))
 
-library: $(LIB_ARCHIVE)
+all: $(filter $(OPERATING_SYSTEMS),$(PARTS)) $(if $(filter python,$(PARTS)),$(PYTHON_OUTPUTS)) $(if $(filter web,$(PARTS)),$(WEB_OUTPUTS))
+	@$(foreach part,$(SKIPPED_PARTS),echo '⏭️  $(part) skipped: $(BUILD_OBSTACLE.$(part))';) true
 
-tests: $(TEST_BIN)
+# The programs for this system: the application, the library, the test runner and the benchmarks.
+$(TARGET_OS): $(APP) $(LIBRARY) $(TEST_RUNNER) $(BENCHMARKS) $(if $(filter $(TARGET_OS),$(HOST_OS)),$(COMPILE_COMMANDS))
+	@:
 
-test: $(TEST_BIN)
-ifeq ($(TARGET_OS)$(OS), windows)
-ifeq ($(WINE),)
-	@echo "⏭️  Windows tests skipped: running $(TEST_BIN) on Linux takes Wine (\"nix develop\" provides it on x86-64)"
-else
-	@echo "🧪 Tests [$(BUILD_FLAVOR), through Wine]"
-	@WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" WINEPREFIX="$(abspath $(BUILD_DIR))/wine" $(WINE) $(TEST_BIN)
+# The same for another system: this Makefile again, with that system as its target.
+$(filter-out $(TARGET_OS),$(OPERATING_SYSTEMS)):
+	+$(Q)$(MAKE) --no-print-directory TARGET_OS=$@ $@
+
+test: all
+ifneq ($(filter $(HOST_OS),$(TESTED_PARTS)),)
+	@echo "🧪 Tests [$(HOST_OS)$(if $(DEBUG),-debug)]"
+	$(Q)$(call test_runner_of,$(HOST_OS)) $(FILTER)
 endif
-else
-	@echo "🧪 Tests [$(BUILD_FLAVOR)]"
-	@$(TEST_BIN)
+ifneq ($(filter windows,$(filter-out $(HOST_OS),$(TESTED_PARTS))),)
+	@echo "🧪 Tests [windows$(if $(DEBUG),-debug), through Wine]"
+	$(Q)$(WINE_RUN) $(call test_runner_of,windows) $(FILTER)
 endif
-
-bench: $(BENCH_BINS)
-ifeq ($(TARGET_OS), linux)
-	@for benchmark in $(BENCH_BINS); do echo "⏱️  $$benchmark"; $$benchmark || exit 1; done
+ifneq ($(filter python,$(TESTED_PARTS)),)
+	@echo "🐍 Python tests [$(PYTHON_PACKAGE_DIR)]"
+	$(Q)PYTHONPATH=$(PYTHON_BIN_DIR) PYTHONPYCACHEPREFIX=$(abspath $(PYTHON_OBJ_DIR))/pycache $(PYTHON) -m unittest discover -s $(PYTHON_EXPORT_DIR)/tests
 endif
+ifneq ($(filter web,$(TESTED_PARTS)),)
+	@echo "🌐 WebAssembly tests [$(WEB_MODULE)]"
+	$(Q)WEB_MODULE="$(abspath $(WEB_MODULE))" $(NODE) --test $(wildcard $(WEB_EXPORT_DIR)/tests/*.test.mjs)
+endif
+	@$(foreach part,$(UNTESTED_PARTS),echo '⏭️  $(part) tests skipped: $(TEST_OBSTACLE.$(part))';) true
 
-ifeq ($(TARGET_OS), windows)
+benchmark: $(HOST_OS)
+	$(Q)for benchmark in $(BENCHMARKS); do echo "⏱️  $$benchmark"; $$benchmark || exit 1; done
 
-GET_RC = $(if $(wildcard $(ASSETS_DIR)/$(1).rc),$(ASSETS_DIR)/$(1).rc,$(wildcard $(ASSETS_DIR)/app.rc))
+# ─── How each file is built ──────────────────────────────────────────────────
 
-define BUILD_TARGET
-ifneq ($(call GET_RC,$(1)),)
-$(OBJ_DIR)/$(1)_resource.o: $(call GET_RC,$(1))
+$(LIBRARY): $(LIBRARY_OBJECTS)
+	@mkdir -p $(@D)
+	@echo "📦 [$(TARGET_OS)] $@"
+	$(Q)rm -f $@ && $(NATIVE_AR) rcs $@ $^
+
+$(APP): $(APP_OBJECTS) $(RESOURCE_OBJECT) $(LIBRARY) | $(RUNTIME_FILES)
+	@echo "🔗 [$(TARGET_OS)] $@"
+	$(Q)$(NATIVE_CXX) $^ $(NATIVE_LDLIBS) -o $@ $(NATIVE_LDFLAGS)
+
+$(TEST_RUNNER): $(TEST_OBJECTS) $(LIBRARY) | $(RUNTIME_FILES)
+	@echo "🔗 [$(TARGET_OS)] $@"
+	$(Q)$(NATIVE_CXX) $^ $(NATIVE_LDLIBS) -o $@ $(NATIVE_LDFLAGS)
+
+$(BENCHMARKS): $(NATIVE_BIN_DIR)/%$(EXE): $(NATIVE_OBJ_DIR)/$(BENCH_DIR)/%.o $(LIBRARY) | $(RUNTIME_FILES)
+	@echo "🔗 [$(TARGET_OS)] $@"
+	$(Q)$(NATIVE_CXX) $^ $(NATIVE_LDLIBS) -o $@ $(NATIVE_LDFLAGS)
+
+$(NATIVE_OBJ_DIR)/%.o: %.cpp $(VERSION_FILE)
+	$(if $(NATIVE_TOOLCHAIN_ERROR),$(error $(NATIVE_TOOLCHAIN_ERROR)))
+	@mkdir -p $(@D)
+	@echo "🔨 [$(TARGET_OS)] $<"
+	$(Q)$(NATIVE_CXX) $(NATIVE_CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(NATIVE_OBJ_DIR)/$(ASSETS_DIR)/%.o: $(ASSETS_DIR)/%.rc $(VERSION_FILE)
+	@mkdir -p $(@D)
+	@echo "🎨 [$(TARGET_OS)] $<"
+	$(Q)$(WINDRES) $< -O coff -o $@
+
+define copy_runtime_file
+$(2)/$(notdir $(1)): $(1)
 	@mkdir -p $$(@D)
-	@echo "🎨 Compiling Resource [$(call GET_RC,$(1))] for $(1) -> $$(@)"
-	$$(WINDRES) $$< -O coff -o $$(@)
-
-$(BIN_DIR)/$(1)$(EXE_EXT): $(OBJ_DIR)/$(1).o $(LIB_OBJS) $(OBJ_DIR)/$(1)_resource.o
-	@mkdir -p $$(@D)
-	@echo "🔗 Linking [$(BUILD_FLAVOR)] -> $$(@)"
-	$$(CC) $$^ -o $$(@) $$(LDFLAGS)
-else
-$(BIN_DIR)/$(1)$(EXE_EXT): $(OBJ_DIR)/$(1).o $(LIB_OBJS)
-	@mkdir -p $$(@D)
-	@echo "🔗 Linking [$(BUILD_FLAVOR)] -> $$(@)"
-	$$(CC) $$^ -o $$(@) $$(LDFLAGS)
-endif
+	$(Q)rm -rf $$@ && cp -RP $$< $$@
 endef
+$(foreach file,$(NATIVE_RUNTIME),$(eval $(call copy_runtime_file,$(file),$(NATIVE_BIN_DIR))))
+$(foreach file,$(NATIVE_RUNTIME),$(eval $(call copy_runtime_file,$(file),$(PYTHON_PACKAGE_DIR))))
 
-else
-
-define BUILD_TARGET
-$(BIN_DIR)/$(1)$(EXE_EXT): $(OBJ_DIR)/$(1).o $(LIB_OBJS)
-	@mkdir -p $$(@D)
-	@echo "🔗 Linking [$(BUILD_FLAVOR)$(if $(SANITIZE),,, $(LINKAGE))] -> $$(@)"
-	$$(CC) $$^ -o $$(@) $$(LDFLAGS)
-endef
-
-endif
-
-define BENCH_TARGET
-$(BIN_DIR)/$(1)$(EXE_EXT): $(OBJ_DIR)/bench/$(1).o $(LIB_OBJS)
-	@mkdir -p $$(@D)
-	@echo "🔗 Linking Bench [$(BUILD_FLAVOR)] -> $$(@)"
-	$$(CC) $$^ -o $$(@) $$(LDFLAGS)
-endef
-
-$(LIB_ARCHIVE): $(LIB_OBJS)
+$(PYTHON_EXTENSION): $(PYTHON_OBJECTS) $(NANOBIND_OBJECT)
 	@mkdir -p $(@D)
-	@echo "📦 Archiving Lib [$(BUILD_FLAVOR)] -> $@"
-	$(AR) rcs $@ $^
+	@echo "🐍 $@"
+	$(Q)$(NATIVE_CXX) $^ $(NATIVE_LDLIBS) -o $@ $(PYTHON_LDFLAGS.$(TARGET_OS))
 
-$(TEST_BIN): $(TEST_OBJS) $(LIB_OBJS)
+$(PYTHON_OBJ_DIR)/%.o: %.cpp $(VERSION_FILE)
 	@mkdir -p $(@D)
-	@echo "🔗 Linking Tests [$(BUILD_FLAVOR)] -> $@"
-	$(CC) $^ -o $@ $(LDFLAGS)
+	@echo "🔨 [python] $<"
+	$(Q)$(NATIVE_CXX) $(PYTHON_CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(OBJ_DIR)/%.o: $(SRC_DIR)/%.cpp $(VERSION_FILE)
+$(NANOBIND_OBJECT): $(NANOBIND_DIR)/src/nb_combined.cpp
 	@mkdir -p $(@D)
-	@echo "🔨 Compiling App [$(BUILD_FLAVOR)] -> $<"
-	$(CC) $(CFLAGS) $(VERSION_FLAGS) $(DEPFLAGS) -c $< -o $@
+	@echo "🔨 [python] nanobind"
+	$(Q)$(NATIVE_CXX) $(NANOBIND_CXXFLAGS) -c $< -o $@
 
-$(OBJ_DIR)/inc/%.o: $(INC_DIR)/%.cpp $(VERSION_FILE)
+$(PYTHON_PACKAGE_DIR)/%: $(PYTHON_EXPORT_DIR)/$(MODULE)/%
 	@mkdir -p $(@D)
-	@echo "🔨 Compiling Lib [$(BUILD_FLAVOR)] -> $<"
-	$(CC) $(CFLAGS) $(VERSION_FLAGS) $(DEPFLAGS) -c $< -o $@
+	$(Q)cp $< $@
 
-$(OBJ_DIR)/tests/%.o: $(TEST_DIR)/%.cpp $(VERSION_FILE)
+$(PYTHON_PACKAGE_DIR)/py.typed:
 	@mkdir -p $(@D)
-	@echo "🔨 Compiling Test [$(BUILD_FLAVOR)] -> $<"
-	$(CC) $(CFLAGS) $(VERSION_FLAGS) $(DEPFLAGS) -I$(TEST_DIR) -c $< -o $@
+	$(Q)touch $@
 
-$(OBJ_DIR)/bench/%.o: $(BENCH_DIR)/%.cpp $(VERSION_FILE)
+$(PYTHON_STUBS): $(PYTHON_EXTENSION) $(filter %.py,$(PYTHON_FILES))
+	@echo "🐍 $@"
+	$(Q)PYTHONPATH=$(PYTHON_BIN_DIR) PYTHONPYCACHEPREFIX=$(abspath $(PYTHON_OBJ_DIR))/pycache $(PYTHON) -m nanobind.stubgen -q -m $(MODULE)._$(MODULE) -o $@
+
+$(WEB_MODULE): $(WEB_OBJECTS)
 	@mkdir -p $(@D)
-	@echo "🔨 Compiling Bench [$(BUILD_FLAVOR)] -> $<"
-	$(CC) $(CFLAGS) $(VERSION_FLAGS) $(DEPFLAGS) -I$(TEST_DIR) -c $< -o $@
+	@echo "🌐 $@"
+	$(Q)$(EMXX) $^ $(WEB_LDLIBS) -o $@ $(WEB_LDFLAGS)
 
-ifeq ($(BUILDS_EXPORTS),)
-python web python-test web-test:
-	@echo "❌ export/PYTHON and export/WEB are built natively on Linux, without SANITIZE or VARIANT"; exit 1
-else
-
-ifeq ($(NANOBIND_DIR),)
-python python-test:
-	@echo "❌ export/PYTHON needs nanobind for $(PYTHON): run inside \"nix develop\" or \"pip install nanobind\""; exit 1
-else
-python: $(PYTHON_MODULE) $(PYTHON_PACKAGE_FILES) $(PYTHON_STUB)
-
-python-test: python
-	@echo "🐍 Python tests [$(PYTHON_MODULE)]"
-	@PYTHONPATH=$(PYTHON_BUILD_DIR) $(PYTHON) -m pytest -q $(PYTHON_EXPORT_DIR)/tests
-endif
-
-ifeq ($(EMXX_USABLE),)
-web web-test:
-	@echo "❌ export/WEB needs Emscripten >= $(EMXX_MINIMUM_VERSION) ($(if $(EMXX_VERSION),found $(EMXX_VERSION),$(EMXX) not found)): run inside \"nix develop\""; exit 1
-else ifeq ($(NODE),)
-web web-test:
-	@echo "❌ export/WEB needs Node.js to inline the playground and run the tests: run inside \"nix develop\""; exit 1
-else
-web: $(WEB_CORE) $(WEB_FILES) $(WEB_PLAYGROUND) $(WEB_PACKAGE_JSON) $(WEB_BIN_DIR)/README.md $(WEB_BIN_DIR)/LICENSE
-
-web-test: web
-	@echo "🌐 WebAssembly tests [$(WEB_BIN_DIR)]"
-	@ALGEX_WEB_MODULE=$(abspath $(WEB_BIN_DIR)/algex.mjs) $(NODE) --test $(wildcard $(WEB_EXPORT_DIR)/tests/*.test.mjs)
-endif
-
-endif
-
-$(PYTHON_MODULE): $(PYTHON_BINDING_OBJ) $(NANOBIND_OBJ) $(PYTHON_PIC_OBJS) $(PYTHON_EXPORT_DIR)/AlgexPython.symbols
+$(WEB_OBJ_DIR)/%.o: %.cpp $(VERSION_FILE)
 	@mkdir -p $(@D)
-	@echo "🐍 Linking Python module -> $@"
-	@rm -f $(filter-out $@,$(wildcard $(PYTHON_PACKAGE_DIR)/_algex*.so))
-	$(CC) $(filter %.o,$^) -o $@ $(PYTHON_MODULE_LDFLAGS)
+	@echo "🔨 [web] $<"
+	$(Q)$(EMXX) $(WEB_CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(PYTHON_PACKAGE_DIR)/%: $(PYTHON_EXPORT_DIR)/algex/%
+$(WEB_PACKAGE): $(WEB_EXPORT_DIR)/package.json $(VERSION_FILE)
 	@mkdir -p $(@D)
-	cp $< $@
+	$(Q)sed 's/"version": "[^"]*"/"version": "$(VERSION)"/' $< > $@
 
-$(PYTHON_STUB): $(PYTHON_MODULE) $(PYTHON_PACKAGE_FILES) $(PYTHON_EXPORT_DIR)/AlgexPython.stub-patterns
-	@echo "🐍 Generating stubs -> $@"
-	@PYTHONPATH=$(PYTHON_BUILD_DIR) $(PYTHON) -m nanobind.stubgen -q -m algex._algex -p $(PYTHON_EXPORT_DIR)/AlgexPython.stub-patterns -o $@
+EDITOR_CXX  := $(or $(shell command -v $(firstword $(NATIVE_CXX)) 2>/dev/null),$(NATIVE_CXX)) $(wordlist 2,99,$(NATIVE_CXX))
+EDITOR_EMXX := $(or $(shell command -v $(EMXX) 2>/dev/null),$(EMXX))
 
-$(OBJ_DIR)/pic/%.o: $(INC_DIR)/%.cpp $(VERSION_FILE)
-	@mkdir -p $(@D)
-	@echo "🔨 Compiling Lib (PIC) -> $<"
-	$(CC) $(CFLAGS) $(PIC_FLAGS) $(VERSION_FLAGS) $(DEPFLAGS) -c $< -o $@
-
-$(PYTHON_BINDING_OBJ): $(PYTHON_EXPORT_DIR)/AlgexPython.cpp $(VERSION_FILE)
-	@mkdir -p $(@D)
-	@echo "🔨 Compiling Python binding -> $<"
-	$(CC) $(CFLAGS) $(PIC_FLAGS) $(PYTHON_ABI_FLAGS) -isystem $(NANOBIND_DIR)/include -isystem $(PYTHON_INCLUDE) $(DEPFLAGS) -c $< -o $@
-
-$(NANOBIND_OBJ): $(NANOBIND_DIR)/src/nb_combined.cpp
-	@mkdir -p $(@D)
-	@echo "🔨 Compiling nanobind -> $<"
-	$(CC) $(NANOBIND_FLAGS) -c $< -o $@
-
-$(WEB_CORE): $(WEB_OBJS)
-	@mkdir -p $(@D)
-	@echo "🌐 Linking WebAssembly -> $@"
-	$(EMXX) $^ -o $@ $(WEB_LDFLAGS)
-
-$(WEB_OBJ_DIR)/inc/%.o: $(INC_DIR)/%.cpp $(VERSION_FILE)
-	@mkdir -p $(@D)
-	@echo "🔨 Compiling Lib (wasm) -> $<"
-	$(EMXX) $(WEB_CFLAGS) $(VERSION_FLAGS) $(DEPFLAGS) -c $< -o $@
-
-$(WEB_OBJ_DIR)/AlgexWeb.o: $(WEB_EXPORT_DIR)/AlgexWeb.cpp
-	@mkdir -p $(@D)
-	@echo "🔨 Compiling WebAssembly binding -> $<"
-	$(EMXX) $(WEB_CFLAGS) $(DEPFLAGS) -c $< -o $@
-
-$(WEB_BIN_DIR)/%: $(WEB_EXPORT_DIR)/%
-	@mkdir -p $(@D)
-	cp $< $@
-
-$(WEB_BIN_DIR)/%: $(WEB_EXPORT_DIR)/playground/%
-	@mkdir -p $(@D)
-	cp $< $@
-
-$(WEB_PLAYGROUND): $(WEB_EXPORT_DIR)/tools/SingleFilePlayground.mjs $(WEB_CORE) $(WEB_FILES)
-	@echo "🌐 Inlining the playground -> $@"
-	$(NODE) $< $(WEB_BIN_DIR) $@
-
-$(WEB_BIN_DIR)/LICENSE: LICENSE
-	@mkdir -p $(@D)
-	cp $< $@
-
-$(WEB_PACKAGE_JSON): $(WEB_EXPORT_DIR)/package.json $(VERSION_FILE)
-	sed 's/"version": "[^"]*"/"version": "$(VERSION)"/' $< > $@
-
-compile-commands: $(COMPILE_COMMANDS)
-
-ifeq ($(NODE),)
-docs docs-test:
-	@echo "❌ the documentation site is built with Node.js: run inside \"nix develop\""; exit 1
-else
-docs:
-	@echo "📖 Documentation site -> $(DOCS_SITE_DIR)"
-	@$(NODE) docs/tools/BuildSite.mjs docs $(DOCS_SITE_DIR) $(VERSION)
-
-docs-test:
-	@echo "📖 Documentation tests"
-	@$(NODE) --test docs/tools/BuildSite.test.mjs
-endif
-
-$(COMPILE_COMMANDS): Makefile $(VERSION_FILE) $(LIB_SRCS) $(APP_SRCS) $(TEST_SRCS) $(BENCH_SRCS)
-	@mkdir -p $(@D)
+# The compilation database of the editor: written again at every build of the programs for this system, and when
+# direnv enters the folder (.envrc); the file only changes when its content does.
+$(COMPILE_COMMANDS):
+	@mkdir -p $(dir $(COMPILE_COMMANDS))
 	@{ \
 	    separator='['; \
 	    entry() { printf '%s\n  {"directory": "%s", "file": "%s", "command": "%s -c %s"}' "$$separator" '$(CURDIR)' "$$2" "$$1" "$$2"; separator=','; }; \
-	    for source in $(LIB_SRCS) $(APP_SRCS); do entry '$(CC) $(EDITOR_CFLAGS)' "$$source"; done; \
-	    for source in $(TEST_SRCS) $(BENCH_SRCS); do entry '$(CC) $(EDITOR_CFLAGS) -I$(TEST_DIR)' "$$source"; done; \
-	    $(if $(NANOBIND_DIR),entry '$(CC) $(EDITOR_CFLAGS) $(PIC_FLAGS) $(PYTHON_ABI_FLAGS) -isystem $(NANOBIND_DIR)/include -isystem $(PYTHON_INCLUDE)' $(PYTHON_EXPORT_DIR)/AlgexPython.cpp;) \
-	    $(if $(EMXX_USABLE),entry '$(EMXX) $(filter-out -Werror,$(WEB_CFLAGS))' $(WEB_EXPORT_DIR)/AlgexWeb.cpp;) \
+	    for source in $(LIBRARY_SOURCES) $(APP_SOURCES) $(TEST_SOURCES) $(BENCH_SOURCES); do entry '$(strip $(EDITOR_CXX)) $(call editor_flags,$(NATIVE_CXXFLAGS))' "$$source"; done; \
+	    $(if $(BUILD_OBSTACLE.python),,for source in $(wildcard $(PYTHON_EXPORT_DIR)/*.cpp); do entry '$(strip $(EDITOR_CXX)) $(call editor_flags,$(PYTHON_CXXFLAGS))' "$$source"; done;) \
+	    $(if $(BUILD_OBSTACLE.web),,for source in $(wildcard $(WEB_EXPORT_DIR)/*.cpp); do entry '$(EDITOR_EMXX) $(call editor_flags,$(WEB_CXXFLAGS))' "$$source"; done;) \
 	    printf '\n]\n'; \
-	} > $@
-	@echo "🧭 Compilation database for the editor -> $@"
+	} > $(COMPILE_COMMANDS).new
+	@if cmp -s $(COMPILE_COMMANDS).new $(COMPILE_COMMANDS); then rm $(COMPILE_COMMANDS).new; else mv $(COMPILE_COMMANDS).new $(COMPILE_COMMANDS); echo "🧭 $(COMPILE_COMMANDS)"; fi
 
-$(foreach stem,$(STEMS),$(eval $(call BUILD_TARGET,$(stem))))
-$(foreach stem,$(BENCH_STEMS),$(eval $(call BENCH_TARGET,$(stem))))
+rename:
+	$(if $(shell printf '%s' '$(NAME)' | grep -E '^[A-Za-z_][A-Za-z0-9_]*$$'),,$(error usage: make rename NAME=NewName, a C++ identifier))
+	$(Q)old='$(PROJECT)'; new='$(NAME)'; \
+	oldLower=$$(printf '%s' "$$old" | tr '[:upper:]' '[:lower:]'); newLower=$$(printf '%s' "$$new" | tr '[:upper:]' '[:lower:]'); \
+	oldUpper=$$(printf '%s' "$$old" | tr '[:lower:]' '[:upper:]'); newUpper=$$(printf '%s' "$$new" | tr '[:lower:]' '[:upper:]'); \
+	substitute() { sed -e "s/$$old/$$new/g" -e "s/$$oldLower/$$newLower/g" -e "s/$$oldUpper/$$newUpper/g"; }; \
+	grep -rlI --exclude-dir=.git --exclude-dir=.build --exclude-dir=.direnv -e "$$old" -e "$$oldLower" -e "$$oldUpper" . | while IFS= read -r file; do \
+	    substitute < "$$file" > "$$file.renaming" && cat "$$file.renaming" > "$$file" && rm "$$file.renaming"; \
+	done; \
+	find . \( -name .git -o -name .build -o -name .direnv \) -prune -o \( -name "*$$old*" -o -name "*$$oldLower*" -o -name "*$$oldUpper*" \) -print | sort -r | while IFS= read -r path; do \
+	    mv "$$path" "$$(dirname "$$path")/$$(basename "$$path" | substitute)"; \
+	done; \
+	echo "✅ $$old is now $$new"
 
--include $(LIB_OBJS:.o=.d) $(TEST_OBJS:.o=.d) $(STEMS:%=$(OBJ_DIR)/%.d) $(BENCH_STEMS:%=$(OBJ_DIR)/bench/%.d)
--include $(PYTHON_PIC_OBJS:.o=.d) $(PYTHON_BINDING_OBJ:.o=.d) $(WEB_OBJS:.o=.d)
+-include $(LIBRARY_OBJECTS:.o=.d) $(APP_OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d) $(BENCH_OBJECTS:.o=.d) $(PYTHON_OBJECTS:.o=.d) $(WEB_OBJECTS:.o=.d)
 
-clean:
-	rm -rf .build
-
-.PHONY: all library tests test bench clean python web python-test web-test compile-commands docs docs-test
-
-endif
+.PHONY: all $(OPERATING_SYSTEMS) test benchmark rename $(COMPILE_COMMANDS)

@@ -2,24 +2,24 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Debug the tests (sanitizers)",
+            "name": "Debug the program",
             "type": "cppdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/.build/linux-sanitize/bin/AlgexTests",
+            "program": "${workspaceFolder}/.build/Native/linux-debug/bin/Algex",
             "args": [],
             "cwd": "${workspaceFolder}",
             "MIMode": "gdb",
-            "preLaunchTask": "Algex: tests with sanitizers"
+            "preLaunchTask": "build native for debugging"
         },
         {
-            "name": "Debug algex --explain",
+            "name": "Debug the tests",
             "type": "cppdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/.build/linux/bin/algex",
-            "args": ["a{n}b{m}a{p}", "--where", "p == n + m", "--explain", "aaabbbaaaa"],
+            "program": "${workspaceFolder}/.build/Native/linux-debug/bin/AlgexTests",
+            "args": [],
             "cwd": "${workspaceFolder}",
             "MIMode": "gdb",
-            "preLaunchTask": "Algex: build linux"
+            "preLaunchTask": "build native for debugging"
         }
     ]
 }

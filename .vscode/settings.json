@@ -1,10 +1,12 @@
 {
     "C_Cpp.default.compileCommands": "${workspaceFolder}/.build/compile_commands.json",
-    "C_Cpp.default.includePath": ["${workspaceFolder}/include", "${workspaceFolder}/tests"],
-    "clangd.arguments": ["--compile-commands-dir=${workspaceFolder}/.build"],
+    "C_Cpp.default.cppStandard": "gnu++26",
+    "clangd.arguments": ["--compile-commands-dir=${workspaceFolder}/.build", "--query-driver=/nix/store/*/bin/*,/usr/bin/*,/usr/local/bin/*"],
     "python.analysis.extraPaths": [
-        ".build/linux/python"
+        ".build/Python/linux/bin",
+        ".build/Python/macos/bin"
     ],
+    "cmake.sourceDirectory": "${workspaceFolder}/export/PYTHON",
     "nixEnvSelector.nixFile": "${workspaceFolder}/flake.nix",
     "nixEnvSelector.useFlakes": true,
     "nixEnvSelector.flakeShell": "default"

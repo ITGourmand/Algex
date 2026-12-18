@@ -1,14 +1,14 @@
 #include "Algex/Version.hpp"
 
-#ifndef ALGEX_VERSION
-#define ALGEX_VERSION "dev"
+#ifndef PROJECT_VERSION
+#define PROJECT_VERSION "0.0.0"
 #endif
 
 namespace Algex {
 
 std::string_view libraryVersion()
 {
-    return ALGEX_VERSION;
+    return PROJECT_VERSION;
 }
 
 }

@@ -1,19 +1,21 @@
 name: Release
 
-# Two ways to publish a release; nothing is published unless the whole test suite passes.
+# Two ways to publish a release; nothing is published unless the tests pass.
 #
-# 1. Let the workflow do everything: Actions > Release > Run workflow, then choose
+# 1. Actions > Release > Run workflow, then choose
 #      bump:       auto (from the commit messages), patch, minor, major, or none (publish VERSION as it is)
 #      prerelease: an optional suffix such as rc1
-#    It computes the version from VERSION, commits the new VERSION, tags, builds and publishes.
+#    The workflow writes the new VERSION, commits it, tags, builds and publishes.
 #
-# 2. Or tag yourself, after updating VERSION (the tag must match it; a pre-release suffix is ignored):
+# 2. Or tag yourself after updating VERSION (the tag must match it; a pre-release suffix is ignored):
 #      echo 0.2.0 > VERSION && git commit -am "chore: release 0.2.0" && git tag v0.2.0 && git push origin main v0.2.0
 #
 # "auto" follows Conventional Commits since the last tag: a breaking change ("feat!:", "BREAKING CHANGE:") gives a
 # major (a minor while the major is 0), a "feat:" a minor, anything else a patch. A version with a suffix (v0.2.0-rc1)
-# is published as a pre-release; "none" then publishes the same VERSION as final. The release notes group the commits
-# since the previous tag by type, and the archives come with SHA256 checksums.
+# is a pre-release. The notes group the commits by type, and every file comes with its SHA-256 checksum.
+#
+# PyPI and npm: set the repository variables PUBLISH_PYPI and PUBLISH_NPM to "true" (Settings > Secrets and
+# variables > Actions > Variables) once the trusted publisher of this workflow is declared on pypi.org and npmjs.com.
 on:
   push:
     tags: ["v*"]
@@ -43,8 +45,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/linux-toolchain
-      - run: make -j"$(nproc)" TARGET_OS=linux test CC=g++-14
-      - run: make -j"$(nproc)" TARGET_OS=linux test CC=g++-14 SANITIZE=1
+      - run: make -j"$(nproc)" test ONLY=linux LINUX_CXX=g++-14
+      - run: make -j"$(nproc)" test ONLY=linux LINUX_CXX=g++-14 DEBUG=1
 
   version:
     name: Version and tag
@@ -63,11 +65,12 @@ jobs:
           BUMP: ${{ inputs.bump }}
           SUFFIX: ${{ inputs.prerelease }}
         run: |
+          current=$(cat VERSION 2> /dev/null || echo 0.0.0)
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             tag="$GITHUB_REF_NAME"
             version="${tag#v}"
-            if [ "${version%%-*}" != "$(cat VERSION)" ]; then
-              echo "::error::the tag $tag does not match VERSION ($(cat VERSION))"
+            if [ "${version%%-*}" != "$current" ]; then
+              echo "::error::the tag $tag does not match VERSION ($current)"
               exit 1
             fi
           else
@@ -75,7 +78,7 @@ jobs:
               echo "::error::the pre-release suffix may only hold letters, digits and dots"
               exit 1
             fi
-            version=$(.github/scripts/next-version.sh "$(cat VERSION)" "$BUMP")
+            version=$(.github/scripts/next-version.sh "$current" "$BUMP")
             tag="v$version${SUFFIX:+-$SUFFIX}"
             if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
               echo "::error::the tag $tag already exists"
@@ -87,9 +90,10 @@ jobs:
             fi
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            if [ "$version" != "$(cat VERSION)" ]; then
+            if [ "$version" != "$current" ] || [ ! -f VERSION ]; then
               echo "$version" > VERSION
-              git commit -am "chore: release $version"
+              git add VERSION
+              git commit -m "chore: release $version"
               git push origin "HEAD:$GITHUB_REF_NAME"
             fi
             git tag -a "$tag" -m "Algex $tag"
@@ -101,38 +105,39 @@ jobs:
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "Releasing **$tag** (pre-release: $prerelease)" >> "$GITHUB_STEP_SUMMARY"
 
-  # Fully static (glibc included): the binary runs on any x86-64 Linux, whatever its distribution.
-  build-linux:
-    name: Linux x86-64 (static)
+  # The program, the library and the headers, built and tested on each system before packaging.
+  build-native:
+    name: ${{ matrix.name }}
     needs: version
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86-64, runner: ubuntu-24.04, os: linux, slug: linux-x86_64 }
+          - { name: Linux ARM64, runner: ubuntu-24.04-arm, os: linux, slug: linux-arm64 }
+          - { name: macOS ARM64, runner: macos-15, os: macos, slug: macos-arm64 }
+    env:
+      TARGET: ${{ matrix.os }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.tag }}
-      - uses: ./.github/actions/linux-toolchain
-      - run: make -j"$(nproc)" linux CC=g++-14
-      - name: The binary is static and works
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-toolchain
+      - name: Build, test, package
         run: |
-          file .build/linux/bin/algex
-          if ldd .build/linux/bin/algex > /dev/null 2>&1; then
-            echo "::error::algex is dynamically linked"
-            exit 1
-          fi
-          .build/linux/bin/algex 'a{n}b{n}c{n}' --explain aaabbbccc
-      - name: Package
-        env:
-          TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          archive=$(.github/scripts/package.sh linux "$TAG")
+          make -j"$(getconf _NPROCESSORS_ONLN)" LINUX_CXX=g++-14 "$TARGET"
+          make LINUX_CXX=g++-14 test ONLY="$TARGET"
+          archive=$(.github/scripts/package.sh "$TARGET" "$TAG")
           tar -tzf "$archive"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-linux
-          path: dist/algex-*.tar.gz
+          name: dist-native-${{ matrix.slug }}
+          path: dist/*.tar.gz
           if-no-files-found: error
 
-  # Built natively with MSYS2 (UCRT64) and fully tested on Windows before packaging; only system DLLs are needed.
   build-windows:
     name: Windows x86-64
     needs: version
@@ -140,6 +145,8 @@ jobs:
     defaults:
       run:
         shell: msys2 {0}
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -150,64 +157,55 @@ jobs:
           update: true
           install: make zip unzip
           pacboy: gcc:p
-      - run: make -j"$(nproc)" TARGET_OS=windows CC=g++ WINDRES=windres AR=ar all tests
-      - run: ./.build/windows/bin/AlgexTests.exe
-      - name: Only system DLLs are needed
+      - name: Build, test, package
         run: |
-          objdump -p .build/windows/bin/algex.exe | grep "DLL Name"
-          if objdump -p .build/windows/bin/algex.exe | grep -qiE "DLL Name: (libstdc|libgcc|libwinpthread)"; then
-            echo "::error::algex.exe depends on a MinGW runtime DLL"
+          make -j"$(nproc)" windows
+          make test ONLY=windows
+          if objdump -p .build/Native/windows/bin/Algex.exe | grep -qiE "DLL Name: (libstdc|libgcc|libwinpthread)"; then
+            echo "::error::Algex.exe depends on a MinGW runtime DLL"
             exit 1
           fi
-      - name: Package
-        env:
-          TAG: ${{ needs.version.outputs.tag }}
-        run: |
           archive=$(.github/scripts/package.sh windows "$TAG")
           unzip -l "$archive"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-windows
-          path: dist/algex-*.zip
+          name: dist-native-windows-x86_64
+          path: dist/*.zip
           if-no-files-found: error
 
-  # The WebAssembly module (the .wasm is embedded in algex-core.mjs), its JavaScript API and the playground, tested
-  # under Node before packaging three ways: the whole folder, the npm package, and the playground as one HTML file.
+  # The WebAssembly module, tested under Node, packaged as a zip and as an npm package.
   build-web:
-    name: WebAssembly and playground
+    name: WebAssembly
     needs: version
     runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.tag }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
         with:
           version: latest
-      - run: make -j"$(nproc)" web-test
-      - name: Package
-        env:
-          TAG: ${{ needs.version.outputs.tag }}
+      - name: Build, test, package
         run: |
+          make -j"$(nproc)" test ONLY=web
           archive=$(.github/scripts/package.sh web "$TAG")
           unzip -l "$archive"
-          cp .build/web/bin/algex-playground.html "dist/algex-$TAG-playground.html"
-          npm pack .build/web/bin --pack-destination dist
+          npm pack .build/Web/linux/bin --pack-destination dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-web
           path: |
-            dist/algex-*.zip
-            dist/algex-*.html
-            dist/algex-*.tgz
+            dist/*.zip
+            dist/*.tgz
           if-no-files-found: error
 
-  # Python wheels built and tested by cibuildwheel in the manylinux_2_28 and musllinux_1_2 containers: CPython 3.9 to
-  # 3.11, one stable-ABI wheel for 3.12 and later, and free-threaded 3.14. libstdc++ and libgcc are linked statically,
-  # so a wheel only needs the C library of the system.
+  # Python wheels built and tested by cibuildwheel: one stable-ABI wheel for CPython 3.12 and later, one per version
+  # before, and free-threaded builds. Linux (manylinux and musllinux) is required for the release.
   build-python:
     name: Python wheels (${{ matrix.name }})
     needs: version
@@ -233,8 +231,8 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # The same on macOS (Apple Clang, ARM64 and Intel) and Windows (clang-cl, static C++ runtime, x86-64 and ARM64).
-  # The release is published without them if they fail, but the run turns red and the notes name what is missing.
+  # macOS (ARM64, Intel) and Windows (clang-cl, x86-64 and ARM64): the release goes out without them if they fail,
+  # with a warning and a line in the notes.
   build-python-other-systems:
     name: Python wheels (${{ matrix.name }})
     needs: version
@@ -262,28 +260,7 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # Pyodide (PEP 783): the module compiled to WebAssembly for Python in the browser, tested under Node by cibuildwheel.
-  build-python-pyodide:
-    name: Python wheel (Pyodide)
-    needs: version
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.version.outputs.tag }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      - run: python -m pip install "cibuildwheel>=3.1,<5"
-      - run: python -m cibuildwheel --platform pyodide --output-dir dist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist-python-pyodide
-          path: dist/*.whl
-          if-no-files-found: error
-
-  # The source distribution: the C++ sources with the module, for pip install where no wheel exists. Built, then
-  # installed from source in a fresh environment and tested.
+  # The source distribution, for pip install where no wheel exists: built, installed from source, tested.
   build-python-sdist:
     name: Python source distribution
     needs: version
@@ -296,75 +273,25 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - name: Build the source distribution
+      - name: Build, install from source, test
         run: |
           python -m pip install build
           python -m build --sdist --outdir dist
-          tar -tzf dist/algex-*.tar.gz
-      - name: Install it from source, then test it
-        run: |
+          tar -tzf dist/*.tar.gz
           python -m venv "$RUNNER_TEMP/sdist"
-          CXX=g++-14 "$RUNNER_TEMP/sdist/bin/python" -m pip install dist/algex-*.tar.gz pytest
-          tar -xzf dist/algex-*.tar.gz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP" && "$RUNNER_TEMP/sdist/bin/python" -m pytest -q "$RUNNER_TEMP"/algex-*/export/PYTHON/tests
+          CXX=g++-14 "$RUNNER_TEMP/sdist/bin/python" -m pip install dist/*.tar.gz
+          cd "$RUNNER_TEMP" && "$RUNNER_TEMP/sdist/bin/python" -m unittest discover -s "$GITHUB_WORKSPACE/export/PYTHON/tests"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-python-sdist
-          path: dist/algex-*.tar.gz
-          if-no-files-found: error
-
-  # The algex command for Linux ARM64 (static) and macOS ARM64 (Apple Clang, macOS 14 and later), built and tested on
-  # those systems. As above: published without them if they fail, with a red run and a note.
-  build-other-systems:
-    name: ${{ matrix.name }}
-    needs: version
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Linux ARM64 (static), runner: ubuntu-24.04-arm, os: linux, compiler: g++-14, slug: linux-arm64 }
-          - { name: macOS ARM64, runner: macos-15, os: macos, compiler: clang++, slug: macos-arm64 }
-    env:
-      TARGET: ${{ matrix.os }}
-      COMPILER: ${{ matrix.compiler }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.version.outputs.tag }}
-      - if: matrix.os == 'linux'
-        uses: ./.github/actions/linux-toolchain
-      - name: Build, then run the tests
-        run: |
-          make -j"$(getconf _NPROCESSORS_ONLN)" TARGET_OS="$TARGET" CC="$COMPILER" all tests
-          make TARGET_OS="$TARGET" CC="$COMPILER" test
-      - name: The binary works, and is static on Linux
-        run: |
-          binary=.build/$TARGET/bin/algex
-          file "$binary"
-          if [ "$TARGET" = linux ] && ldd "$binary" > /dev/null 2>&1; then
-            echo "::error::algex is dynamically linked"
-            exit 1
-          fi
-          if [ "$TARGET" = macos ]; then otool -L "$binary"; fi
-          "$binary" 'a{n}b{n}c{n}' --explain aaabbbccc
-      - name: Package
-        env:
-          TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          archive=$(.github/scripts/package.sh "$TARGET" "$TAG")
-          tar -tzf "$archive"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist-cli-${{ matrix.slug }}
-          path: dist/algex-*.tar.gz
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   publish:
     name: Publish the release
-    needs: [version, build-linux, build-windows, build-web, build-python, build-python-other-systems, build-python-pyodide, build-python-sdist, build-other-systems]
+    needs: [version, build-native, build-windows, build-web, build-python, build-python-other-systems, build-python-sdist]
     if: >-
-      !cancelled() && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' &&
+      !cancelled() && needs.build-native.result == 'success' && needs.build-windows.result == 'success' &&
       needs.build-web.result == 'success' && needs.build-python.result == 'success' && needs.build-python-sdist.result == 'success'
     runs-on: ubuntu-24.04
     steps:
@@ -385,37 +312,17 @@ jobs:
       - name: Release notes
         env:
           TAG: ${{ needs.version.outputs.tag }}
-          PUBLISH_PYPI: ${{ vars.PUBLISH_PYPI }}
-          PUBLISH_NPM: ${{ vars.PUBLISH_NPM }}
-          DEPLOY_PLAYGROUND: ${{ vars.DEPLOY_PLAYGROUND }}
-          MACOS_WINDOWS_WHEELS: ${{ needs.build-python-other-systems.result }}
-          PYODIDE_WHEEL: ${{ needs.build-python-pyodide.result }}
-          ARM64_MACOS_COMMANDS: ${{ needs.build-other-systems.result }}
+          OTHER_WHEELS: ${{ needs.build-python-other-systems.result }}
         run: |
-          missing=""
-          [ "$MACOS_WINDOWS_WHEELS" = success ] || missing="$missing, some macOS or Windows wheels"
-          [ "$PYODIDE_WHEEL" = success ] || missing="$missing, the Pyodide wheel"
-          [ "$ARM64_MACOS_COMMANDS" = success ] || missing="$missing, the Linux ARM64 or macOS command line"
-          if [ -n "$missing" ]; then
-            echo "::warning::published without${missing#,} (their builds failed)"
+          if [ "$OTHER_WHEELS" != success ]; then
+            echo "::warning::published without some macOS or Windows wheels (their builds failed)"
           fi
           {
-            python3 .github/scripts/release-downloads.py "$TAG" "$GITHUB_REPOSITORY" dist
-            if [ -n "$missing" ]; then
+            if [ "$OTHER_WHEELS" != success ]; then
+              echo "> Not attached to this release, their builds failed: some macOS or Windows Python wheels."
               echo
-              echo "> Not attached to this release, their builds failed:${missing#,}. Every other file was built and tested."
             fi
-            echo
             .github/scripts/release-notes.sh "$TAG"
-            echo
-            cat << 'NOTES'
-          ## Quick start
-
-          ```sh
-          algex 'a{n}b{m}a{p}' --where 'p == n + m' -x words.txt
-          algex 'a{n}b{n}c{n}' --explain aaabbcc
-          ```
-          NOTES
           } > notes.md
           cat notes.md
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
@@ -426,9 +333,7 @@ jobs:
           files: dist/*
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
 
-  # The three jobs below run once their variable (PUBLISH_PYPI, PUBLISH_NPM, DEPLOY_PLAYGROUND) is "true" in
-  # Settings > Secrets and variables > Actions > Variables, after the one-time setup of the README (Publishing).
-  # Final releases only; a re-run skips what is already published.
+  # Final releases only, once the variable is "true"; a re-run skips what is already published.
   publish-pypi:
     name: Publish on PyPI
     needs: [version, publish]
@@ -464,7 +369,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -483,17 +388,3 @@ jobs:
           else
             npm publish "./$package" --access public
           fi
-
-  deploy-playground:
-    name: Playground and documentation on GitHub Pages
-    needs: [version, publish]
-    if: >-
-      !cancelled() && needs.publish.result == 'success' && needs.version.outputs.prerelease != 'true' &&
-      vars.DEPLOY_PLAYGROUND == 'true'
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/playground.yml
-    with:
-      tag: ${{ needs.version.outputs.tag }}

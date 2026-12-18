@@ -2,99 +2,63 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Algex: build all (Linux, Windows, Python, WebAssembly)",
+            "label": "build everything",
             "type": "shell",
             "command": "make -j",
-            "group": "build",
-            "problemMatcher": [
-                "$gcc"
-            ]
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": ["$gcc"]
         },
         {
-            "label": "Algex: build linux",
+            "label": "build native",
             "type": "shell",
             "command": "make linux -j",
-            "group": {
-                "kind": "build",
-                "isDefault": true
-            },
-            "problemMatcher": [
-                "$gcc"
-            ]
-        },
-        {
-            "label": "Algex: build windows",
-            "type": "shell",
-            "command": "make windows -j",
+            "osx": { "command": "make macos -j" },
+            "windows": { "command": "make windows -j" },
             "group": "build",
-            "problemMatcher": [
-                "$gcc"
-            ]
+            "problemMatcher": ["$gcc"]
         },
         {
-            "label": "Algex: compilation database (IntelliSense)",
+            "label": "build native for debugging",
             "type": "shell",
-            "command": "make compile-commands",
-            "problemMatcher": []
+            "command": "make DEBUG=1 linux -j",
+            "osx": { "command": "make DEBUG=1 macos -j" },
+            "windows": { "command": "make DEBUG=1 windows -j" },
+            "group": "build",
+            "problemMatcher": ["$gcc"]
         },
         {
-            "label": "Algex: tests (every suite)",
+            "label": "test everything",
             "type": "shell",
             "command": "make test -j",
-            "group": {
-                "kind": "test",
-                "isDefault": true
-            },
-            "problemMatcher": [
-                "$gcc"
-            ]
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": ["$gcc"]
         },
         {
-            "label": "Algex: tests with sanitizers",
-            "type": "shell",
-            "command": "make SANITIZE=1 test -j",
-            "group": "test",
-            "problemMatcher": [
-                "$gcc"
-            ]
-        },
-        {
-            "label": "Algex: benchmark",
-            "type": "shell",
-            "command": "make bench -j",
-            "problemMatcher": [
-                "$gcc"
-            ]
-        },
-        {
-            "label": "Algex: Python tests",
-            "type": "shell",
-            "command": "make python-test -j",
-            "group": "test",
-            "problemMatcher": [
-                "$gcc"
-            ]
-        },
-        {
-            "label": "Algex: WebAssembly tests",
-            "type": "shell",
-            "command": "make web-test -j",
-            "group": "test",
-            "problemMatcher": [
-                "$gcc"
-            ]
-        },
-        {
-            "label": "Algex: playground on http://localhost:8000",
-            "type": "shell",
-            "command": "make web -j && python3 -m http.server -d .build/web/bin 8000",
-            "isBackground": true,
+            "label": "run the program",
+            "type": "process",
+            "command": "${workspaceFolder}/.build/Native/linux/bin/Algex",
+            "osx": { "command": "${workspaceFolder}/.build/Native/macos/bin/Algex" },
+            "windows": { "command": "${workspaceFolder}/.build/Native/windows/bin/Algex.exe" },
+            "dependsOn": ["build native"],
             "problemMatcher": []
         },
         {
-            "label": "Algex: documentation site (make docs)",
+            "label": "benchmark",
             "type": "shell",
-            "command": "make docs && make docs-test",
+            "command": "make benchmark -j",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "compilation database for IntelliSense",
+            "type": "shell",
+            "command": "make .build/compile_commands.json",
+            "problemMatcher": []
+        },
+        {
+            "label": "clean",
+            "type": "process",
+            "command": "rm",
+            "args": ["-rf", ".build"],
             "problemMatcher": []
         }
     ]
