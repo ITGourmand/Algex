@@ -5,14 +5,21 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "algex"
 dynamic = ["version"]
-description = "Algex for Python"
+description = "Regular expressions with rules that call one another and counts tied by linear conditions"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.10"
+keywords = ["regex", "regular-expression", "grammar", "parser"]
 classifiers = [
     "Programming Language :: C++",
     "Programming Language :: Python :: 3",
     "Typing :: Typed",
 ]
+
+[project.urls]
+Homepage = "https://itgourmand.github.io/Algex/"
+Source = "https://github.com/ITGourmand/Algex"
+Documentation = "https://github.com/ITGourmand/Algex/blob/main/docs/bindings.md"
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
@@ -48,3 +55,8 @@ MACOSX_DEPLOYMENT_TARGET = "14.0"
 # The newest Visual Studio on the machine (CMake's default), with its clang-cl toolset.
 [tool.cibuildwheel.windows.environment]
 CMAKE_GENERATOR_TOOLSET = "ClangCL"
+
+# Pyodide, Python in the browser: each version of Python has its own wheel, without the stable ABI.
+[[tool.cibuildwheel.overrides]]
+select = "*pyodide*"
+config-settings = { "wheel.py-api" = "" }

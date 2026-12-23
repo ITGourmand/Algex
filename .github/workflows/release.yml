@@ -12,10 +12,16 @@ name: Release
 #
 # "auto" follows Conventional Commits since the last tag: a breaking change ("feat!:", "BREAKING CHANGE:") gives a
 # major (a minor while the major is 0), a "feat:" a minor, anything else a patch. A version with a suffix (v0.2.0-rc1)
-# is a pre-release. The notes group the commits by type, and every file comes with its SHA-256 checksum.
+# is a pre-release.
 #
-# PyPI and npm: set the repository variables PUBLISH_PYPI and PUBLISH_NPM to "true" (Settings > Secrets and
-# variables > Actions > Variables) once the trusted publisher of this workflow is declared on pypi.org and npmjs.com.
+# The page of the release lists its files by system (.github/scripts/release-downloads.py), groups the commits by type
+# (.github/scripts/release-notes.sh) and ends with the examples of .github/quick-start.md.
+#
+# PyPI and npm trust this workflow, with its environments pypi and npm: every final release goes there too.
+env:
+  PUBLISH_PYPI: "true"
+  PUBLISH_NPM: "true"
+
 on:
   push:
     tags: ["v*"]
@@ -55,6 +61,8 @@ jobs:
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       prerelease: ${{ steps.resolve.outputs.prerelease }}
+      publish-pypi: ${{ env.PUBLISH_PYPI }}
+      publish-npm: ${{ env.PUBLISH_NPM }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,8 +113,10 @@ jobs:
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "Releasing **$tag** (pre-release: $prerelease)" >> "$GITHUB_STEP_SUMMARY"
 
-  # The program, the library and the headers, built and tested on each system before packaging.
-  build-native:
+  # The program, the library and the headers, built and tested on each system before packaging. The Linux programs hold
+  # the C library too (STATIC=1); without it, for a dependency that is a shared library, the page says which glibc they
+  # need.
+  build-linux:
     name: ${{ matrix.name }}
     needs: version
     runs-on: ${{ matrix.runner }}
@@ -114,27 +124,48 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux x86-64, runner: ubuntu-24.04, os: linux, slug: linux-x86_64 }
-          - { name: Linux ARM64, runner: ubuntu-24.04-arm, os: linux, slug: linux-arm64 }
-          - { name: macOS ARM64, runner: macos-15, os: macos, slug: macos-arm64 }
+          - { name: Linux x86-64, runner: ubuntu-24.04, slug: linux-x86_64 }
+          - { name: Linux ARM64, runner: ubuntu-24.04-arm, slug: linux-arm64 }
     env:
-      TARGET: ${{ matrix.os }}
       TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.tag }}
-      - if: runner.os == 'Linux'
-        uses: ./.github/actions/linux-toolchain
+      - uses: ./.github/actions/linux-toolchain
       - name: Build, test, package
         run: |
-          make -j"$(getconf _NPROCESSORS_ONLN)" LINUX_CXX=g++-14 "$TARGET"
-          make LINUX_CXX=g++-14 test ONLY="$TARGET"
-          archive=$(.github/scripts/package.sh "$TARGET" "$TAG")
+          make -j"$(nproc)" linux LINUX_CXX=g++-14 STATIC=1
+          make test ONLY=linux LINUX_CXX=g++-14 STATIC=1
+          archive=$(.github/scripts/package.sh linux "$TAG")
           tar -tzf "$archive"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-native-${{ matrix.slug }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  # GitHub sometimes has no free macOS machine: the release goes out without this program if the job fails, with a
+  # warning and a line on its page. The same goes for the wheels of the other systems and of Pyodide.
+  build-macos:
+    name: macOS ARM64
+    needs: version
+    runs-on: macos-15
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - name: Build, test, package
+        run: |
+          make -j"$(getconf _NPROCESSORS_ONLN)" macos
+          make test ONLY=macos
+          archive=$(.github/scripts/package.sh macos "$TAG")
+          tar -tzf "$archive"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-native-macos-arm64
           path: dist/*.tar.gz
           if-no-files-found: error
 
@@ -173,7 +204,7 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
-  # The WebAssembly module, tested under Node, packaged as a zip and as an npm package.
+  # The WebAssembly module, tested under Node, packaged as a zip, as an npm package and inside its demonstration page.
   build-web:
     name: WebAssembly
     needs: version
@@ -195,12 +226,14 @@ jobs:
           make -j"$(nproc)" test ONLY=web
           archive=$(.github/scripts/package.sh web "$TAG")
           unzip -l "$archive"
+          cp README.md LICENSE .build/Web/linux/bin/
           npm pack .build/Web/linux/bin --pack-destination dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-web
           path: |
             dist/*.zip
+            dist/*.html
             dist/*.tgz
           if-no-files-found: error
 
@@ -231,8 +264,7 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # macOS (ARM64, Intel) and Windows (clang-cl, x86-64 and ARM64): the release goes out without them if they fail,
-  # with a warning and a line in the notes.
+  # macOS (ARM64, Intel) and Windows (clang-cl, x86-64 and ARM64).
   build-python-other-systems:
     name: Python wheels (${{ matrix.name }})
     needs: version
@@ -257,6 +289,26 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-python-${{ matrix.slug }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  # Pyodide (PEP 783), Python in the browser: the module compiled to WebAssembly, tested under Node.
+  build-python-pyodide:
+    name: Python wheels (Pyodide)
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install "cibuildwheel>=4.4,<5"
+      - run: python -m cibuildwheel --platform pyodide --output-dir dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-python-pyodide
           path: dist/*.whl
           if-no-files-found: error
 
@@ -289,9 +341,9 @@ jobs:
 
   publish:
     name: Publish the release
-    needs: [version, build-native, build-windows, build-web, build-python, build-python-other-systems, build-python-sdist]
+    needs: [version, build-linux, build-macos, build-windows, build-web, build-python, build-python-other-systems, build-python-pyodide, build-python-sdist]
     if: >-
-      !cancelled() && needs.build-native.result == 'success' && needs.build-windows.result == 'success' &&
+      !cancelled() && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' &&
       needs.build-web.result == 'success' && needs.build-python.result == 'success' && needs.build-python-sdist.result == 'success'
     runs-on: ubuntu-24.04
     steps:
@@ -309,37 +361,54 @@ jobs:
           cd dist
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - name: Release notes
+      - name: The page of the release
         env:
           TAG: ${{ needs.version.outputs.tag }}
+          MACOS_PROGRAM: ${{ needs.build-macos.result }}
           OTHER_WHEELS: ${{ needs.build-python-other-systems.result }}
+          PYODIDE_WHEELS: ${{ needs.build-python-pyodide.result }}
         run: |
-          if [ "$OTHER_WHEELS" != success ]; then
-            echo "::warning::published without some macOS or Windows wheels (their builds failed)"
+          missing=""
+          [ "$MACOS_PROGRAM" = success ] || missing="$missing, the macOS program"
+          [ "$OTHER_WHEELS" = success ] || missing="$missing, some macOS or Windows Python wheels"
+          [ "$PYODIDE_WHEELS" = success ] || missing="$missing, the Pyodide wheels"
+          if [ -n "$missing" ]; then
+            echo "::warning::published without${missing#,} (their builds failed)"
           fi
           {
-            if [ "$OTHER_WHEELS" != success ]; then
-              echo "> Not attached to this release, their builds failed: some macOS or Windows Python wheels."
-              echo
+            python3 .github/scripts/release-downloads.py "$TAG" "$GITHUB_REPOSITORY" dist
+            if [ -n "$missing" ]; then
+              printf '\n> Not attached to this release, their builds failed:%s.\n' "${missing#,}"
             fi
+            echo
             .github/scripts/release-notes.sh "$TAG"
-          } > notes.md
-          cat notes.md
+            printf '\n## Quick start\n\n'
+            cat .github/quick-start.md
+          } > page.md
+          cat page.md
+      - name: Remove the files that an earlier build of this tag left, and this one does not have
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh release view "$TAG" --json assets --jq '.assets[].name' 2> /dev/null | while read -r name; do
+            if [ ! -e "dist/$name" ]; then gh release delete-asset "$TAG" "$name" --yes; fi
+          done
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           name: Algex ${{ needs.version.outputs.tag }}
-          body_path: notes.md
+          body_path: page.md
           files: dist/*
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
 
-  # Final releases only, once the variable is "true"; a re-run skips what is already published.
+  # Final releases only; a re-run skips what is already published.
   publish-pypi:
     name: Publish on PyPI
     needs: [version, publish]
     if: >-
       !cancelled() && needs.publish.result == 'success' && needs.version.outputs.prerelease != 'true' &&
-      vars.PUBLISH_PYPI == 'true'
+      needs.version.outputs.publish-pypi == 'true'
     runs-on: ubuntu-24.04
     environment:
       name: pypi
@@ -361,7 +430,7 @@ jobs:
     needs: [version, publish]
     if: >-
       !cancelled() && needs.publish.result == 'success' && needs.version.outputs.prerelease != 'true' &&
-      vars.PUBLISH_NPM == 'true'
+      needs.version.outputs.publish-npm == 'true'
     runs-on: ubuntu-24.04
     environment:
       name: npm
@@ -380,11 +449,10 @@ jobs:
           path: dist
       - name: npm publish (trusted publishing)
         run: |
-          package=$(ls dist/algex-[0-9]*.tgz)
-          version=$(basename "$package" .tgz)
-          version=${version#algex-}
-          if npm view "algex@$version" version > /dev/null 2>&1; then
-            echo "algex@$version is already on npm"
+          package=$(ls dist/*.tgz)
+          name=$(tar -xzOf "$package" package/package.json | jq -r '"\(.name)@\(.version)"')
+          if npm view "$name" version > /dev/null 2>&1; then
+            echo "$name is already on npm"
           else
             npm publish "./$package" --access public
           fi

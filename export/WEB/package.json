@@ -1,8 +1,17 @@
 {
   "name": "algex",
   "version": "0.0.0",
-  "description": "Algex compiled to WebAssembly",
+  "description": "Regular expressions with rules that call one another and counts tied by linear conditions",
+  "keywords": ["regex", "regular-expression", "grammar", "parser", "webassembly"],
+  "license": "MIT",
+  "homepage": "https://itgourmand.github.io/Algex/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ITGourmand/Algex.git",
+    "directory": "export/WEB"
+  },
   "type": "module",
+  "engines": { "node": ">=20" },
   "exports": "./algex.mjs",
-  "files": ["algex.mjs"]
+  "files": ["algex.mjs", "algex.d.mts", "_algex.mjs"]
 }

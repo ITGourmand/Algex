@@ -11,6 +11,8 @@
 #   ONLY="linux python"      the parts that "make" and "make test" cover, among: linux windows macos python web.
 #                            Without it, a part this machine cannot build is skipped; named here, it is an error.
 #   FILTER=text              "make test" runs only the C++ tests whose name holds this text
+#   STATIC=1                 Linux programs that hold the C library too and run on any Linux, in .build/Native/linux-static;
+#                            what the releases use. Not for a program that loads libraries itself (OpenGL, Vulkan, plugins).
 #   V=1                      shows the commands
 #   LINUX_CXX MACOS_CXX WINDOWS_CXX PYTHON EMXX NODE WINE     the tools
 #
@@ -75,7 +77,7 @@ ifeq ($(TARGET_OS),linux)
     CXX_STANDARD     ?= gnu++26
     EXE              :=
     OS_CXXFLAGS      :=
-    OS_LDFLAGS       := -Wl,-rpath,'$$ORIGIN' $(if $(DEBUG),,-static-libgcc -static-libstdc++)
+    OS_LDFLAGS       := $(if $(STATIC),-static $(addprefix -L,$(STATIC_LIBC_DIR)),-Wl,-rpath,'$$ORIGIN' $(if $(DEBUG),,-static-libgcc -static-libstdc++))
     LINK_GROUP_START := -Wl,--start-group
     LINK_GROUP_END   := -Wl,--end-group
     LIBRARY_PATTERNS := *.a *.so
@@ -112,7 +114,7 @@ else
     OPTIMIZATION := -O0 -g3 $(if $(filter windows,$(TARGET_OS)),,-fno-omit-frame-pointer -fsanitize=address,undefined)
 endif
 
-native_dir           = .build/Native/$(1)$(if $(DEBUG),-debug)
+native_dir           = .build/Native/$(1)$(if $(and $(STATIC),$(filter linux,$(1))),-static)$(if $(DEBUG),-debug)
 test_runner_of       = $(call native_dir,$(1))/bin/$(PROJECT)Tests$(if $(filter windows,$(1)),.exe)
 NATIVE_DIR          := $(call native_dir,$(TARGET_OS))
 NATIVE_OBJ_DIR      := $(NATIVE_DIR)/obj
@@ -192,12 +194,14 @@ WEB_OBJ_DIR      := $(WEB_DIR)/obj
 WEB_BIN_DIR      := $(WEB_DIR)/bin
 WEB_DEPENDENCIES := $(call dependency_roots,web)
 WEB_OBJECTS      := $(patsubst %.cpp,$(WEB_OBJ_DIR)/%.o,$(LIBRARY_SOURCES) $(wildcard $(WEB_EXPORT_DIR)/*.cpp))
+WEB_LIBRARY      := $(WEB_BIN_DIR)/_$(MODULE).mjs
+WEB_FILES        := $(patsubst $(WEB_EXPORT_DIR)/%,$(WEB_BIN_DIR)/%,$(wildcard $(WEB_EXPORT_DIR)/*.mjs $(WEB_EXPORT_DIR)/*.mts $(WEB_EXPORT_DIR)/*.html))
 WEB_MODULE       := $(WEB_BIN_DIR)/$(MODULE).mjs
 WEB_PACKAGE      := $(WEB_BIN_DIR)/package.json
 WEB_CXXFLAGS     := -std=$(WEB_CXX_STANDARD) -O3 -fwasm-exceptions $(WARNINGS) -I$(INC_DIR) $(call dependency_includes,$(WEB_DEPENDENCIES)) $(call dependency_flags,$(WEB_DEPENDENCIES),compile-flags) $(DEFINES)
-WEB_LDFLAGS      := -O3 -fwasm-exceptions -lembind -sMODULARIZE=1 -sEXPORT_ES6=1 -sSINGLE_FILE=1 -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH=1
+WEB_LDFLAGS      := -O3 -fwasm-exceptions -lembind -sMODULARIZE=1 -sEXPORT_ES6=1 -sSINGLE_FILE=1 -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1MB
 WEB_LDLIBS       := $(call dependency_libraries,$(WEB_DEPENDENCIES),*.a) $(call dependency_flags,$(WEB_DEPENDENCIES),link-flags)
-WEB_OUTPUTS      := $(WEB_MODULE) $(WEB_PACKAGE)
+WEB_OUTPUTS      := $(WEB_LIBRARY) $(WEB_FILES) $(WEB_PACKAGE)
 
 # ─── The parts: linux, windows, macos, python, web ───────────────────────────
 
@@ -331,12 +335,16 @@ $(PYTHON_PACKAGE_DIR)/py.typed:
 
 $(PYTHON_STUBS): $(PYTHON_EXTENSION) $(filter %.py,$(PYTHON_FILES))
 	@echo "🐍 $@"
-	$(Q)PYTHONPATH=$(PYTHON_BIN_DIR) PYTHONPYCACHEPREFIX=$(abspath $(PYTHON_OBJ_DIR))/pycache $(PYTHON) -m nanobind.stubgen -q -m $(MODULE)._$(MODULE) -o $@
+	$(Q)PYTHONPATH=$(PYTHON_BIN_DIR) PYTHONPYCACHEPREFIX=$(abspath $(PYTHON_OBJ_DIR))/pycache $(PYTHON) -m nanobind.stubgen -q -P -m $(MODULE)._$(MODULE) -o $@
 
-$(WEB_MODULE): $(WEB_OBJECTS)
+$(WEB_LIBRARY): $(WEB_OBJECTS)
 	@mkdir -p $(@D)
 	@echo "🌐 $@"
 	$(Q)$(EMXX) $^ $(WEB_LDLIBS) -o $@ $(WEB_LDFLAGS)
+
+$(WEB_BIN_DIR)/%: $(WEB_EXPORT_DIR)/%
+	@mkdir -p $(@D)
+	$(Q)cp $< $@
 
 $(WEB_OBJ_DIR)/%.o: %.cpp $(VERSION_FILE)
 	@mkdir -p $(@D)

@@ -1,11 +1,13 @@
 #include "Algex/CharacterSet.hpp"
 
+#include "Algex/InvisibleCharacter.hpp"
 #include "Algex/Utf8.hpp"
 
 #include <algorithm>
-#include <cstdint>
-#include <format>
 #include <iterator>
+#include <optional>
+#include <string_view>
+#include <utility>
 
 namespace Algex {
 
@@ -15,14 +17,50 @@ constexpr char32_t lastCharacterBeforeSurrogates = 0xD7FF;
 constexpr char32_t firstCharacterAfterSurrogates = 0xE000;
 constexpr char32_t lastCharacter = 0x10FFFF;
 
+void appendCharacterEscapedWhenIn(std::string& text, char32_t character, std::u32string_view charactersWithAMeaning)
+{
+    if (appendEscapeUnlessShownAsItself(text, character)) {
+        return;
+    }
+    if (charactersWithAMeaning.contains(character)) {
+        text.push_back('\\');
+    }
+    appendUtf8(text, character);
+}
+
 void appendCharacterOfSet(std::string& text, char32_t character)
 {
-    if (character == U']' || character == U'[' || character == U'\\' || character == U'^' || character == U'-') {
-        text.push_back('\\');
-        text.push_back(static_cast<char>(character));
-    } else {
-        appendCharacterWithEscapes(text, character, U'\0');
+    appendCharacterEscapedWhenIn(text, character, U"[]\\^-");
+}
+
+void appendCharacterOfExpression(std::string& text, char32_t character)
+{
+    appendCharacterEscapedWhenIn(text, character, U"\\.[](){}<>|*+?^$");
+}
+
+void appendWithoutSurrogates(std::vector<CharacterRange>& ranges, CharacterRange range)
+{
+    const char32_t last = std::min(range.last, lastCharacter);
+    if (range.first <= std::min(last, lastCharacterBeforeSurrogates)) {
+        ranges.push_back({range.first, std::min(last, lastCharacterBeforeSurrogates)});
     }
+    if (std::max(range.first, firstCharacterAfterSurrogates) <= last) {
+        ranges.push_back({std::max(range.first, firstCharacterAfterSurrogates), last});
+    }
+}
+
+std::vector<CharacterRange> sortedAndMerged(std::vector<CharacterRange> ranges)
+{
+    std::ranges::sort(ranges, {}, &CharacterRange::first);
+    std::vector<CharacterRange> merged;
+    for (const CharacterRange& range : ranges) {
+        if (!merged.empty() && range.first <= merged.back().last + 1) {
+            merged.back().last = std::max(merged.back().last, range.last);
+        } else {
+            merged.push_back(range);
+        }
+    }
+    return merged;
 }
 
 void appendRanges(std::string& text, std::span<const CharacterRange> ranges)
@@ -38,25 +76,30 @@ void appendRanges(std::string& text, std::span<const CharacterRange> ranges)
     }
 }
 
+// The backslash and the letter that an expression writes for the set, if it has one.
+std::optional<std::string> escapeOfOneLetterFor(const CharacterSet& characters)
+{
+    struct SetWithALetter {
+        CharacterSet characters;
+        std::string_view escape;
+        std::string_view escapeOfTheComplement;
+    };
+    const SetWithALetter sets[] = {
+        {CharacterSet::asciiDigits(), "\\d", "\\D"},
+        {CharacterSet::asciiWordCharacters(), "\\w", "\\W"},
+        {CharacterSet::asciiSpaces(), "\\s", "\\S"},
+    };
+    for (const SetWithALetter& set : sets) {
+        if (characters == set.characters) {
+            return std::string(set.escape);
+        }
+        if (characters == set.characters.complement()) {
+            return std::string(set.escapeOfTheComplement);
+        }
+    }
+    return std::nullopt;
 }
 
-void appendCharacterWithEscapes(std::string& text, char32_t character, char32_t quote)
-{
-    switch (character) {
-    case U'\n': text += "\\n"; return;
-    case U'\r': text += "\\r"; return;
-    case U'\t': text += "\\t"; return;
-    case U'\\': text += "\\\\"; return;
-    default: break;
-    }
-    if (character == quote) {
-        text.push_back('\\');
-        text.push_back(static_cast<char>(character));
-    } else if (character < 0x20 || (character >= 0x7F && character < 0xA0)) {
-        text += std::format("\\u{{{:X}}}", static_cast<std::uint32_t>(character));
-    } else {
-        appendUtf8(text, character);
-    }
 }
 
 CharacterSet CharacterSet::none()
@@ -76,36 +119,36 @@ CharacterSet CharacterSet::ofCharacter(char32_t character)
 
 CharacterSet CharacterSet::ofRange(char32_t first, char32_t last)
 {
+    const CharacterRange range{first, last};
+    return ofRanges({&range, 1});
+}
+
+CharacterSet CharacterSet::ofRanges(std::span<const CharacterRange> ranges)
+{
+    std::vector<CharacterRange> rangesOfScalarValues;
+    for (const CharacterRange& range : ranges) {
+        appendWithoutSurrogates(rangesOfScalarValues, range);
+    }
     CharacterSet set;
-    last = std::min(last, lastCharacter);
-    if (first <= std::min(last, lastCharacterBeforeSurrogates)) {
-        set.sortedRanges.push_back({first, std::min(last, lastCharacterBeforeSurrogates)});
-    }
-    if (std::max(first, firstCharacterAfterSurrogates) <= last) {
-        set.sortedRanges.push_back({std::max(first, firstCharacterAfterSurrogates), last});
-    }
+    set.sortedRanges = sortedAndMerged(std::move(rangesOfScalarValues));
     return set;
 }
 
-void CharacterSet::insertRange(CharacterRange range)
+CharacterSet CharacterSet::asciiDigits()
 {
-    const auto touchesOrFollows = [&](const CharacterRange& existing) { return existing.last + 1 >= range.first; };
-    const auto firstMerged = std::ranges::find_if(sortedRanges, touchesOrFollows);
-    auto afterLastMerged = firstMerged;
-    while (afterLastMerged != sortedRanges.end() && afterLastMerged->first <= range.last + 1) {
-        range.first = std::min(range.first, afterLastMerged->first);
-        range.last = std::max(range.last, afterLastMerged->last);
-        ++afterLastMerged;
-    }
-    const auto insertionPoint = sortedRanges.erase(firstMerged, afterLastMerged);
-    sortedRanges.insert(insertionPoint, range);
+    return ofRange(U'0', U'9');
 }
 
-void CharacterSet::insert(const CharacterSet& other)
+CharacterSet CharacterSet::asciiWordCharacters()
 {
-    for (const CharacterRange& range : other.sortedRanges) {
-        insertRange(range);
-    }
+    constexpr CharacterRange ranges[] = {{U'a', U'z'}, {U'A', U'Z'}, {U'0', U'9'}, {U'_', U'_'}};
+    return ofRanges(ranges);
+}
+
+CharacterSet CharacterSet::asciiSpaces()
+{
+    constexpr CharacterRange ranges[] = {{U'\t', U'\r'}, {U' ', U' '}};
+    return ofRanges(ranges);
 }
 
 CharacterSet CharacterSet::complement() const
@@ -134,6 +177,13 @@ CharacterSet CharacterSet::complement() const
     return complementSet;
 }
 
+CharacterSet CharacterSet::joinedWith(const CharacterSet& other) const
+{
+    std::vector<CharacterRange> ranges = sortedRanges;
+    ranges.insert(ranges.end(), other.sortedRanges.begin(), other.sortedRanges.end());
+    return ofRanges(ranges);
+}
+
 bool CharacterSet::contains(char32_t character) const
 {
     const auto firstRangeAfter = std::ranges::upper_bound(sortedRanges, character, {}, &CharacterRange::first);
@@ -143,13 +193,15 @@ bool CharacterSet::contains(char32_t character) const
 std::string CharacterSet::describe() const
 {
     if (sortedRanges.size() == 1 && sortedRanges.front().first == sortedRanges.front().last) {
-        std::string text = "'";
-        appendCharacterWithEscapes(text, sortedRanges.front().first, U'\'');
-        text.push_back('\'');
+        std::string text;
+        appendCharacterOfExpression(text, sortedRanges.front().first);
         return text;
     }
     if (*this == everyCharacter()) {
         return ".";
+    }
+    if (const std::optional<std::string> escape = escapeOfOneLetterFor(*this)) {
+        return *escape;
     }
     const CharacterSet complementSet = complement();
     std::string text = "[";

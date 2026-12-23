@@ -51,6 +51,9 @@
         in
         {
           default = pkgs.mkShell {
+            # For "make STATIC=1".
+            STATIC_LIBC_DIR = pkgs.lib.optionalString isLinux "${pkgs.glibc.static}/lib";
+
             packages = [
               pkgs.gnumake
               pkgs.clang-tools

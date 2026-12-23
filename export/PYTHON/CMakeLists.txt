@@ -29,7 +29,9 @@ nanobind_add_module(_algex NB_STATIC STABLE_ABI FREE_THREADED Bindings.cpp ${LIB
 target_include_directories(_algex PRIVATE "${PROJECT_ROOT}/include")
 target_compile_definitions(_algex PRIVATE PROJECT_VERSION="${PROJECT_VERSION_TEXT}")
 
-if(WIN32)
+if(EMSCRIPTEN)
+    set(DEPENDENCY_SYSTEM web)
+elseif(WIN32)
     set(DEPENDENCY_SYSTEM windows)
 elseif(APPLE)
     set(DEPENDENCY_SYSTEM macos)
@@ -55,5 +57,9 @@ endif()
 
 install(TARGETS _algex LIBRARY DESTINATION algex)
 install(DIRECTORY algex/ DESTINATION algex PATTERN "__pycache__" EXCLUDE)
-nanobind_add_stub(_algex_stub INSTALL_TIME MODULE algex._algex OUTPUT algex/_algex.pyi
-    PYTHON_PATH "." MARKER_FILE algex/py.typed)
+
+# The stubs are read from the module, which only runs in the browser when it is built for it.
+if(NOT EMSCRIPTEN)
+    nanobind_add_stub(_algex_stub INSTALL_TIME INCLUDE_PRIVATE MODULE algex._algex OUTPUT algex/_algex.pyi
+        PYTHON_PATH "." MARKER_FILE algex/py.typed)
+endif()

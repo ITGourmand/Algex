@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Puts a built Algex in a release archive and prints its path.
 #   native: bin/ (the program and the runtime files of the dependencies), lib/libAlgex.a, include/Algex/*.hpp
-#   web:    the WebAssembly module of .build/Web
+#   web:    the JavaScript module of .build/Web, WebAssembly included, and the demonstration page, which also becomes a
+#           single file of its own
 # README.md, VERSION and LICENSE (when present) go along.
 #
 #   package.sh <linux | windows | macos | web> <tag>
@@ -25,6 +26,15 @@ if [ "$os" = web ]; then
     cp .build/Web/*/bin/* "$root/"
     copy_documents "$root"
     (cd dist && zip -qr "$name.zip" "$name")
+    # The page with its two modules inside: an import map gives their names to data addresses.
+    data_address() { printf 'data:text/javascript;base64,%s' "$(base64 --wrap=0)"; }
+    library=$(data_address < "$root/_$module.mjs")
+    classes=$(sed "s#'./_$module.mjs'#'_$module'#" "$root/$module.mjs" | data_address)
+    {
+        sed '/^<script type="module">/,$d' "$root/index.html"
+        printf '<script type="importmap">{"imports": {"_%s": "%s", "./%s.mjs": "%s"}}</script>\n' "$module" "$library" "$module" "$classes"
+        sed -n '/^<script type="module">/,$p' "$root/index.html"
+    } > "dist/$module-$tag-demo.html"
     echo "dist/$name.zip"
     exit 0
 fi
@@ -37,6 +47,7 @@ if [ "$architecture" = amd64 ]; then architecture=x86_64; fi
 name="$module-$tag-$os-$architecture"
 root="dist/$name"
 built=".build/Native/$os/bin"
+if [ "$os" = linux ] && [ -d .build/Native/linux-static/bin ]; then built=.build/Native/linux-static/bin; fi
 rm -rf "$root"
 mkdir -p "$root/bin" "$root/lib" "$root/include"
 

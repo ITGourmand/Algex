@@ -4,9 +4,26 @@ namespace Algex {
 
 namespace {
 
-constexpr bool isContinuationByte(unsigned char byte)
+// What the first byte of a character of several bytes tells: how many bytes the character takes, the bits that this
+// byte brings, and the smallest character that needs so many bytes. A smaller one would be written too long.
+struct LeadByte {
+    std::size_t byteCount = 0;
+    char32_t broughtBits = 0;
+    char32_t smallestCharacter = 0;
+};
+
+constexpr std::optional<LeadByte> leadByteOfSeveral(unsigned char byte)
 {
-    return (byte & 0xC0) == 0x80;
+    if ((byte & 0xE0) == 0xC0) {
+        return LeadByte{2, static_cast<char32_t>(byte & 0x1F), 0x80};
+    }
+    if ((byte & 0xF0) == 0xE0) {
+        return LeadByte{3, static_cast<char32_t>(byte & 0x0F), 0x800};
+    }
+    if ((byte & 0xF8) == 0xF0) {
+        return LeadByte{4, static_cast<char32_t>(byte & 0x07), 0x10000};
+    }
+    return std::nullopt;
 }
 
 }
@@ -16,43 +33,25 @@ std::optional<DecodedCharacter> decodeUtf8CharacterAt(std::string_view text, std
     if (byteOffset >= text.size()) {
         return std::nullopt;
     }
-    const auto byteAt = [&](std::size_t index) { return static_cast<unsigned char>(text[byteOffset + index]); };
-    const unsigned char leadByte = byteAt(0);
-    if (leadByte < 0x80) {
-        return DecodedCharacter{leadByte, 1};
+    const unsigned char firstByte = static_cast<unsigned char>(text[byteOffset]);
+    if (firstByte < 0x80) {
+        return DecodedCharacter{firstByte, 1};
     }
-
-    std::size_t byteCount = 0;
-    char32_t character = 0;
-    char32_t smallestCharacterOfThisLength = 0;
-    if ((leadByte & 0xE0) == 0xC0) {
-        byteCount = 2;
-        character = leadByte & 0x1F;
-        smallestCharacterOfThisLength = 0x80;
-    } else if ((leadByte & 0xF0) == 0xE0) {
-        byteCount = 3;
-        character = leadByte & 0x0F;
-        smallestCharacterOfThisLength = 0x800;
-    } else if ((leadByte & 0xF8) == 0xF0) {
-        byteCount = 4;
-        character = leadByte & 0x07;
-        smallestCharacterOfThisLength = 0x10000;
-    } else {
+    const std::optional<LeadByte> lead = leadByteOfSeveral(firstByte);
+    if (!lead || text.size() - byteOffset < lead->byteCount) {
         return std::nullopt;
     }
-    if (text.size() - byteOffset < byteCount) {
-        return std::nullopt;
-    }
-    for (std::size_t index = 1; index < byteCount; ++index) {
-        if (!isContinuationByte(byteAt(index))) {
+    char32_t character = lead->broughtBits;
+    for (const char byte : text.substr(byteOffset + 1, lead->byteCount - 1)) {
+        if (!isUtf8ContinuationByte(byte)) {
             return std::nullopt;
         }
-        character = (character << 6) | (byteAt(index) & 0x3F);
+        character = (character << 6) | (static_cast<unsigned char>(byte) & 0x3F);
     }
-    if (character < smallestCharacterOfThisLength || !isUnicodeScalarValue(character)) {
+    if (character < lead->smallestCharacter || !isUnicodeScalarValue(character)) {
         return std::nullopt;
     }
-    return DecodedCharacter{character, byteCount};
+    return DecodedCharacter{character, lead->byteCount};
 }
 
 std::optional<std::u32string> decodeUtf8(std::string_view text)
@@ -93,7 +92,6 @@ void appendUtf8(std::string& text, char32_t character)
 std::string encodeUtf8(std::u32string_view characters)
 {
     std::string text;
-    text.reserve(characters.size());
     for (const char32_t character : characters) {
         appendUtf8(text, character);
     }
