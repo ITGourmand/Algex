@@ -3,6 +3,7 @@
 #include "Algex/Algex.hpp"
 #include "Algex/Overloaded.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <set>
 #include <string>
@@ -15,12 +16,36 @@ namespace LanguageEnumeration {
 
 using Language = std::set<std::u32string>;
 
+// Whether the condition holds when the variables take these values.
+inline bool conditionHolds(const Algex::KernelPattern& pattern, Algex::ConditionIndex condition, const std::vector<Algex::Integer>& valuation)
+{
+    return std::visit(
+        Algex::Overloaded{
+            [&](const Algex::AtMostZero& atMostZero) {
+                Algex::Integer value = atMostZero.expression.constant;
+                for (const Algex::ScaledVariable& scaledVariable : atMostZero.expression.scaledVariables) {
+                    value += scaledVariable.coefficient * valuation[scaledVariable.variable];
+                }
+                return value <= 0;
+            },
+            [&](const Algex::Conjunction& conjunction) {
+                return std::ranges::all_of(conjunction.operands, [&](Algex::ConditionIndex operand) { return conditionHolds(pattern, operand, valuation); });
+            },
+            [&](const Algex::Disjunction& disjunction) {
+                return std::ranges::any_of(disjunction.operands, [&](Algex::ConditionIndex operand) { return conditionHolds(pattern, operand, valuation); });
+            },
+            [&](const Algex::Negation& negation) { return !conditionHolds(pattern, negation.operand, valuation); },
+        },
+        pattern.conditions[condition]);
+}
+
 // The equations of docs/semantics.md, applied as they are written: the languages of the rules start empty and grow
 // until they are stable; every valuation with values up to maximumValue is tried, and the words longer than
 // maximumLength are dropped. Far too slow for anything but a second opinion on short words.
 class EquationsAppliedDirectly {
 public:
-    EquationsAppliedDirectly(const Algex::KernelPattern& kernelPattern, std::u32string_view alphabetOfTheWords, std::size_t maximumLengthOfWords, Algex::Integer maximumValueOfVariables)
+    EquationsAppliedDirectly(const Algex::KernelPattern& kernelPattern, std::u32string_view alphabetOfTheWords, std::size_t maximumLengthOfWords,
+        Algex::Integer maximumValueOfVariables)
         : pattern(kernelPattern)
         , alphabet(alphabetOfTheWords)
         , maximumLength(maximumLengthOfWords)
@@ -49,7 +74,7 @@ private:
         Language language;
         std::vector<Algex::Integer> valuation(rule.variableNames.size(), 0);
         for (;;) {
-            if (conditionHolds(rule.condition, valuation)) {
+            if (conditionHolds(pattern, rule.condition, valuation)) {
                 language.merge(languageOf(rule.body, valuation));
             }
             std::size_t variable = 0;
@@ -115,38 +140,6 @@ private:
                 },
             },
             pattern.expressions[expression]);
-    }
-
-    bool conditionHolds(Algex::ConditionIndex condition, const std::vector<Algex::Integer>& valuation) const
-    {
-        return std::visit(
-            Algex::Overloaded{
-                [&](const Algex::AtMostZero& atMostZero) {
-                    Algex::Integer value = atMostZero.expression.constant;
-                    for (const Algex::ScaledVariable& scaledVariable : atMostZero.expression.scaledVariables) {
-                        value += scaledVariable.coefficient * valuation[scaledVariable.variable];
-                    }
-                    return value <= 0;
-                },
-                [&](const Algex::Conjunction& conjunction) {
-                    for (const Algex::ConditionIndex operand : conjunction.operands) {
-                        if (!conditionHolds(operand, valuation)) {
-                            return false;
-                        }
-                    }
-                    return true;
-                },
-                [&](const Algex::Disjunction& disjunction) {
-                    for (const Algex::ConditionIndex operand : disjunction.operands) {
-                        if (conditionHolds(operand, valuation)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                },
-                [&](const Algex::Negation& negation) { return !conditionHolds(negation.operand, valuation); },
-            },
-            pattern.conditions[condition]);
     }
 
     const Algex::KernelPattern& pattern;

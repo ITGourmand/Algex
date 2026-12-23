@@ -55,5 +55,5 @@ endif()
 
 install(TARGETS _algex LIBRARY DESTINATION algex)
 install(DIRECTORY algex/ DESTINATION algex PATTERN "__pycache__" EXCLUDE)
-nanobind_add_stub(_algex_stub INSTALL_TIME MODULE algex._algex OUTPUT algex/_algex.pyi
+nanobind_add_stub(_algex_stub INSTALL_TIME INCLUDE_PRIVATE MODULE algex._algex OUTPUT algex/_algex.pyi
     PYTHON_PATH "." MARKER_FILE algex/py.typed)

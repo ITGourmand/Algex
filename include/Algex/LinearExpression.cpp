@@ -1,6 +1,7 @@
 #include "Algex/LinearExpression.hpp"
 
 #include <algorithm>
+#include <span>
 
 namespace Algex {
 
@@ -16,12 +17,6 @@ LinearExpression LinearExpression::ofVariable(VariableIndex variable)
     LinearExpression expression;
     expression.scaledVariables.push_back({variable, 1});
     return expression;
-}
-
-Integer LinearExpression::coefficientOf(VariableIndex variable) const
-{
-    const auto found = std::ranges::lower_bound(scaledVariables, variable, {}, &ScaledVariable::variable);
-    return found != scaledVariables.end() && found->variable == variable ? found->coefficient : 0;
 }
 
 std::optional<LinearExpression> productOf(const LinearExpression& expression, Integer factor)
@@ -46,41 +41,69 @@ std::optional<LinearExpression> productOf(const LinearExpression& expression, In
     return product;
 }
 
-std::optional<LinearExpression> sumOf(const LinearExpression& left, const LinearExpression& right)
+namespace {
+
+using RemainingTerms = std::span<const ScaledVariable>;
+
+// The smallest variable that one of the two lists still mentions; one of them is not empty.
+VariableIndex firstVariableOf(RemainingTerms left, RemainingTerms right)
 {
-    LinearExpression sum;
-    const std::optional<Integer> constant = sumWithoutOverflow(left.constant, right.constant);
+    if (left.empty()) {
+        return right.front().variable;
+    }
+    return right.empty() ? left.front().variable : std::min(left.front().variable, right.front().variable);
+}
+
+// The coefficient of the variable when the list mentions it next, and that term is then passed; 0 otherwise.
+Integer takeCoefficientOf(VariableIndex variable, RemainingTerms& terms)
+{
+    if (terms.empty() || terms.front().variable != variable) {
+        return 0;
+    }
+    const Integer coefficient = terms.front().coefficient;
+    terms = terms.subspan(1);
+    return coefficient;
+}
+
+// The constants combined, and the coefficients of each variable combined: a variable that one side does not mention
+// has coefficient 0 there. Both lists of variables are sorted, and so is the result.
+template <class Combine>
+std::optional<LinearExpression> combinedTermByTerm(const LinearExpression& left, const LinearExpression& right, Combine combine)
+{
+    LinearExpression combination;
+    const std::optional<Integer> constant = combine(left.constant, right.constant);
     if (!constant) {
         return std::nullopt;
     }
-    sum.constant = *constant;
+    combination.constant = *constant;
 
-    auto leftPart = left.scaledVariables.begin();
-    auto rightPart = right.scaledVariables.begin();
-    while (leftPart != left.scaledVariables.end() || rightPart != right.scaledVariables.end()) {
-        if (rightPart == right.scaledVariables.end() || (leftPart != left.scaledVariables.end() && leftPart->variable < rightPart->variable)) {
-            sum.scaledVariables.push_back(*leftPart++);
-        } else if (leftPart == left.scaledVariables.end() || rightPart->variable < leftPart->variable) {
-            sum.scaledVariables.push_back(*rightPart++);
-        } else {
-            const std::optional<Integer> coefficient = sumWithoutOverflow(leftPart->coefficient, rightPart->coefficient);
-            if (!coefficient) {
-                return std::nullopt;
-            }
-            if (*coefficient != 0) {
-                sum.scaledVariables.push_back({leftPart->variable, *coefficient});
-            }
-            ++leftPart;
-            ++rightPart;
+    RemainingTerms leftTerms = left.scaledVariables;
+    RemainingTerms rightTerms = right.scaledVariables;
+    while (!leftTerms.empty() || !rightTerms.empty()) {
+        const VariableIndex variable = firstVariableOf(leftTerms, rightTerms);
+        const Integer leftCoefficient = takeCoefficientOf(variable, leftTerms);
+        const Integer rightCoefficient = takeCoefficientOf(variable, rightTerms);
+        const std::optional<Integer> coefficient = combine(leftCoefficient, rightCoefficient);
+        if (!coefficient) {
+            return std::nullopt;
+        }
+        if (*coefficient != 0) {
+            combination.scaledVariables.push_back({variable, *coefficient});
         }
     }
-    return sum;
+    return combination;
+}
+
+}
+
+std::optional<LinearExpression> sumOf(const LinearExpression& left, const LinearExpression& right)
+{
+    return combinedTermByTerm(left, right, sumWithoutOverflow);
 }
 
 std::optional<LinearExpression> differenceOf(const LinearExpression& left, const LinearExpression& right)
 {
-    const std::optional<LinearExpression> oppositeOfRight = productOf(right, -1);
-    return oppositeOfRight ? sumOf(left, *oppositeOfRight) : std::nullopt;
+    return combinedTermByTerm(left, right, differenceWithoutOverflow);
 }
 
 }

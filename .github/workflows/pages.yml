@@ -1,0 +1,40 @@
+name: Pages
+
+# The demonstration page, export/WEB/index.html, beside the WebAssembly module that it uses. The repository needs one
+# setting for it: Settings > Pages > Source: GitHub Actions.
+on:
+  push:
+    branches: [main]
+    paths: [include/**, export/WEB/**, Makefile, .github/workflows/pages.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  demonstration:
+    name: Demonstration page
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        with:
+          version: latest
+      - run: make -j"$(nproc)" test ONLY=web
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: .build/Web/linux/bin
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

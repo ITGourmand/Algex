@@ -26,7 +26,6 @@ struct LinearExpression {
     [[nodiscard]] static LinearExpression ofVariable(VariableIndex variable);
 
     [[nodiscard]] bool isConstant() const { return scaledVariables.empty(); }
-    [[nodiscard]] Integer coefficientOf(VariableIndex variable) const;
 
     bool operator==(const LinearExpression&) const = default;
 };

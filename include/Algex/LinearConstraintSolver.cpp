@@ -17,31 +17,6 @@
 
 namespace Algex {
 
-std::optional<ValuationBox> intersectionOf(const ValuationBox& first, const ValuationBox& second)
-{
-    ValuationBox common(first.size());
-    for (std::size_t variable = 0; variable < first.size(); ++variable) {
-        const AllowedValues& one = first[variable];
-        const AllowedValues& other = second[variable];
-        if (one.isExact && other.isExact) {
-            if (one.least != other.least) {
-                return std::nullopt;
-            }
-            common[variable] = one;
-        } else if (one.isExact || other.isExact) {
-            const AllowedValues& exactValue = one.isExact ? one : other;
-            const AllowedValues& fromLeastUp = one.isExact ? other : one;
-            if (exactValue.least < fromLeastUp.least) {
-                return std::nullopt;
-            }
-            common[variable] = exactValue;
-        } else {
-            common[variable] = {std::max(one.least, other.least), false};
-        }
-    }
-    return common;
-}
-
 namespace {
 
 // ─── Integers that never wrap ────────────────────────────────────────────────
@@ -72,12 +47,6 @@ Integer magnitudeOf(Integer value)
 Integer leastCommonMultiple(Integer positiveLeft, Integer positiveRight)
 {
     return checkedProduct(positiveLeft / std::gcd(positiveLeft, positiveRight), positiveRight);
-}
-
-Integer flooredRemainder(Integer dividend, Integer positiveDivisor)
-{
-    const Integer remainder = dividend % positiveDivisor;
-    return remainder < 0 ? remainder + positiveDivisor : remainder;
 }
 
 Integer ceilingQuotient(Integer dividend, Integer positiveDivisor)
@@ -155,24 +124,33 @@ ReducedAtom alwaysWhen(bool isTrue)
     return {isTrue ? Truth::AlwaysTrue : Truth::AlwaysFalse, {}};
 }
 
-// The atom in lowest terms, or its truth value when no unknown is left in it.
-ReducedAtom reduced(Relation relation, LinearForm form, Integer divisor = 1)
+Integer greatestCommonDivisorOfCoefficients(const LinearForm& form, Integer divisorToStartFrom)
 {
-    Integer commonDivisor = relation == Relation::AtMostZero ? 0 : divisor;
+    Integer commonDivisor = divisorToStartFrom;
     for (const Integer coefficient : form.coefficients) {
         commonDivisor = std::gcd(commonDivisor, magnitudeOf(coefficient));
     }
-    if (relation == Relation::AtMostZero) {
-        if (commonDivisor == 0) {
-            return alwaysWhen(form.constant <= 0);
-        }
-        for (Integer& coefficient : form.coefficients) {
-            coefficient /= commonDivisor;
-        }
-        form.constant = ceilingQuotient(form.constant, commonDivisor);
-        return {Truth::DependsOnTheUnknowns, {relation, 1, std::move(form)}};
-    }
+    return commonDivisor;
+}
 
+// form <= 0  in lowest terms, or its truth value when no unknown is left in it.
+ReducedAtom reducedInequality(LinearForm form)
+{
+    const Integer commonDivisor = greatestCommonDivisorOfCoefficients(form, 0);
+    if (commonDivisor == 0) {
+        return alwaysWhen(form.constant <= 0);
+    }
+    for (Integer& coefficient : form.coefficients) {
+        coefficient /= commonDivisor;
+    }
+    form.constant = ceilingQuotient(form.constant, commonDivisor);
+    return {Truth::DependsOnTheUnknowns, {Relation::AtMostZero, 1, std::move(form)}};
+}
+
+// The same for  divisor divides form  and for  divisor does not divide form.
+ReducedAtom reducedDivisibility(Relation relation, LinearForm form, Integer divisor)
+{
+    const Integer commonDivisor = greatestCommonDivisorOfCoefficients(form, divisor);
     if (form.constant % commonDivisor != 0) {
         return alwaysWhen(relation == Relation::NotDivisible);
     }
@@ -185,6 +163,11 @@ ReducedAtom reduced(Relation relation, LinearForm form, Integer divisor = 1)
         return alwaysWhen((form.constant == 0) == (relation == Relation::Divisible));
     }
     return {Truth::DependsOnTheUnknowns, {relation, divisor, std::move(form)}};
+}
+
+ReducedAtom reduced(Relation relation, LinearForm form, Integer divisor)
+{
+    return relation == Relation::AtMostZero ? reducedInequality(std::move(form)) : reducedDivisibility(relation, std::move(form), divisor);
 }
 
 using AtomConjunction = std::vector<Atom>;
@@ -247,61 +230,65 @@ Formula combinationOf(Formula::Kind kind, std::vector<Formula> operands)
     return combination;
 }
 
-template <class Visit>
-void forEachAtom(const Formula& formula, const Visit& visit)
-{
-    if (formula.kind == Formula::Kind::Atom) {
-        visit(formula.atom);
-    }
-    for (const Formula& operand : formula.operands) {
-        forEachAtom(operand, visit);
-    }
-}
-
-// The variables whose value is exact are replaced by it; the others are the unknowns.
+// The variables that the condition mentions are replaced by their value when it is exact; the others are the unknowns.
 class ConditionReader {
 public:
-    ConditionReader(const KernelPattern& kernelPattern, std::span<const AllowedValues> allowedValuesOfVariables)
+    ConditionReader(const KernelPattern& kernelPattern, ConditionIndex conditionToRead, std::span<const AllowedValues> allowedValuesOfVariables)
         : pattern(kernelPattern)
+        , condition(conditionToRead)
         , allowedValues(allowedValuesOfVariables)
         , unknownOfVariable(allowedValuesOfVariables.size())
     {
-        for (std::size_t variable = 0; variable < allowedValues.size(); ++variable) {
-            if (!allowedValues[variable].isExact) {
-                unknownOfVariable[variable] = unknownCount++;
-            }
-        }
-    }
-
-    [[nodiscard]] std::size_t numberOfUnknowns() const { return unknownCount; }
-
-    // The condition, together with  least <= unknown  for every unknown it mentions.
-    [[nodiscard]] Formula formulaOfTheConditionInsideTheBox(ConditionIndex condition) const
-    {
-        Formula written = formulaOf(condition, false);
-        std::vector<bool> isMentioned(unknownCount, false);
-        forEachAtom(written, [&](const Atom& atom) {
-            for (std::size_t unknown = 0; unknown < unknownCount; ++unknown) {
-                isMentioned[unknown] = isMentioned[unknown] || atom.form.coefficients[unknown] != 0;
+        forEachComparisonIn(pattern, condition, [&](const LinearExpression& comparison) {
+            for (const ScaledVariable& scaled : comparison.scaledVariables) {
+                numberWhenUnknown(scaled.variable);
             }
         });
-        if (static_cast<std::size_t>(std::ranges::count(isMentioned, true)) > maximumUnknownsOfOneCondition) {
-            throw SolverLimitExceeded("Algex: a linear condition has too many unknowns for the reference solver");
-        }
-        std::vector<Formula> requirements;
-        for (std::size_t variable = 0; variable < allowedValues.size(); ++variable) {
-            if (unknownOfVariable[variable] && isMentioned[*unknownOfVariable[variable]]) {
-                LinearForm leastMinusUnknown = constantForm(allowedValues[variable].least);
-                leastMinusUnknown.coefficients[*unknownOfVariable[variable]] = -1;
-                requirements.push_back(Algex::formulaOf(reduced(Relation::AtMostZero, std::move(leastMinusUnknown))));
-            }
-        }
-        requirements.push_back(std::move(written));
+    }
+
+    [[nodiscard]] std::size_t numberOfUnknowns() const { return variableOfUnknown.size(); }
+
+    // The condition, together with  least <= unknown <= most  for every unknown.
+    [[nodiscard]] Formula formulaOfTheConditionInsideTheBox() const
+    {
+        std::vector<Formula> requirements = boundsOfTheUnknowns();
+        constexpr bool isNegated = false;
+        requirements.push_back(formulaOf(condition, isNegated));
         return combinationOf(Formula::Kind::AllOf, std::move(requirements));
     }
 
 private:
-    [[nodiscard]] Formula formulaOf(ConditionIndex condition, bool isNegated) const
+    void numberWhenUnknown(VariableIndex variable)
+    {
+        std::optional<std::size_t>& unknown = unknownOfVariable.at(variable);
+        if (unknown || allowedValues[variable].isExact()) {
+            return;
+        }
+        if (variableOfUnknown.size() == maximumUnknownsOfOneCondition) {
+            throw SolverLimitExceeded("Algex: a linear condition has too many unknowns for the solver");
+        }
+        unknown = variableOfUnknown.size();
+        variableOfUnknown.push_back(variable);
+    }
+
+    [[nodiscard]] std::vector<Formula> boundsOfTheUnknowns() const
+    {
+        std::vector<Formula> requirements;
+        for (std::size_t unknown = 0; unknown < variableOfUnknown.size(); ++unknown) {
+            const AllowedValues& allowed = allowedValues[variableOfUnknown[unknown]];
+            LinearForm leastMinusUnknown = constantForm(allowed.least);
+            leastMinusUnknown.coefficients[unknown] = -1;
+            requirements.push_back(Algex::formulaOf(reducedInequality(std::move(leastMinusUnknown))));
+            if (allowed.most != AllowedValues::withoutLimit) {
+                LinearForm unknownMinusMost = constantForm(-allowed.most);
+                unknownMinusMost.coefficients[unknown] = 1;
+                requirements.push_back(Algex::formulaOf(reducedInequality(std::move(unknownMinusMost))));
+            }
+        }
+        return requirements;
+    }
+
+    [[nodiscard]] Formula formulaOf(ConditionIndex readCondition, bool isNegated) const
     {
         const auto formulasOf = [&](const std::vector<ConditionIndex>& operands) {
             std::vector<Formula> formulas;
@@ -321,19 +308,19 @@ private:
                         form = scaledBy(std::move(form), -1);
                         form.constant = checkedSum(form.constant, 1);
                     }
-                    return Algex::formulaOf(reduced(Relation::AtMostZero, std::move(form)));
+                    return Algex::formulaOf(reducedInequality(std::move(form)));
                 },
                 [&](const Conjunction& conjunction) { return combinationOf(kindOfConjunction, formulasOf(conjunction.operands)); },
                 [&](const Disjunction& disjunction) { return combinationOf(kindOfDisjunction, formulasOf(disjunction.operands)); },
                 [&](const Negation& negation) { return formulaOf(negation.operand, !isNegated); },
             },
-            pattern.conditions[condition]);
+            pattern.conditions[readCondition]);
     }
 
     [[nodiscard]] LinearForm constantForm(Integer constant) const
     {
         LinearForm form;
-        form.coefficients.assign(unknownCount, 0);
+        form.coefficients.assign(numberOfUnknowns(), 0);
         form.constant = constant;
         return form;
     }
@@ -352,9 +339,10 @@ private:
     }
 
     const KernelPattern& pattern;
+    ConditionIndex condition;
     std::span<const AllowedValues> allowedValues;
     std::vector<std::optional<std::size_t>> unknownOfVariable;
-    std::size_t unknownCount = 0;
+    std::vector<VariableIndex> variableOfUnknown;
 };
 
 // ─── Solutions of a conjunction of atoms ─────────────────────────────────────
@@ -364,8 +352,9 @@ private:
 // the conjunction has one.
 class ConjunctionSolver {
 public:
-    explicit ConjunctionSolver(std::size_t numberOfUnknowns)
+    ConjunctionSolver(std::size_t numberOfUnknowns, Integer mostStepsAllowed)
         : unknownCount(numberOfUnknowns)
+        , maximumSteps(mostStepsAllowed)
     {
     }
 
@@ -373,6 +362,8 @@ public:
     {
         return someConjunctionHasSolution({&formula}, {});
     }
+
+    [[nodiscard]] Integer stepsTaken() const { return stepCount; }
 
 private:
     // The bounds that a conjunction puts on one unknown whose coefficient is 1 or -1 in every inequality.
@@ -387,11 +378,23 @@ private:
         bool hasUnitCoefficientsAndNoDivisibility = false;
     };
 
+    // What it takes to eliminate one unknown from a conjunction.
+    struct CostOfUnknown {
+        bool isMentioned = false;
+        bool isInDivisibility = false;
+        Integer commonCoefficient = 1;
+        std::size_t lowerBoundCount = 0;
+        std::size_t upperBoundCount = 0;
+
+        [[nodiscard]] bool pairsItsBounds() const { return commonCoefficient == 1 && !isInDivisibility; }
+        [[nodiscard]] auto rank() const { return std::tuple(!pairsItsBounds(), commonCoefficient, lowerBoundCount * (pairsItsBounds() ? upperBoundCount : 1)); }
+    };
+
     void spendSteps(std::size_t count)
     {
-        stepCount = sumWithoutOverflow(stepCount, static_cast<Integer>(count)).value_or(maximumStepsOfTheSolver + 1);
-        if (stepCount > maximumStepsOfTheSolver) {
-            throw SolverLimitExceeded("Algex: a linear condition takes the reference solver too many steps");
+        stepCount = sumWithoutOverflow(stepCount, static_cast<Integer>(count)).value_or(std::numeric_limits<Integer>::max());
+        if (stepCount > maximumSteps) {
+            throw SolverLimitExceeded("Algex: a linear condition takes the solver too many steps");
         }
     }
 
@@ -405,9 +408,21 @@ private:
         return reducedAtom.truth != Truth::AlwaysFalse;
     }
 
+    // ─── From a formula to conjunctions ──────────────────────────────────────
+
     // Walks the formula as its disjunctive normal form. What must hold whatever the choices is gathered first; if that
     // alone has no solution the walk stops there. Then one disjunction is settled, each of its operands in turn.
     bool someConjunctionHasSolution(std::vector<const Formula*> formulasToSatisfy, AtomConjunction atoms)
+    {
+        std::optional<std::vector<const Formula*>> disjunctionsToSettle = gatherWhatHoldsWhateverTheChoices(std::move(formulasToSatisfy), atoms);
+        if (!disjunctionsToSettle || !conjunctionHasSolution(atoms)) {
+            return false;
+        }
+        return disjunctionsToSettle->empty() || someOperandOfTheLastDisjunctionGivesSolution(std::move(*disjunctionsToSettle), atoms);
+    }
+
+    // Adds the atoms of the formulas to the conjunction and returns their disjunctions; nothing when a formula is false.
+    std::optional<std::vector<const Formula*>> gatherWhatHoldsWhateverTheChoices(std::vector<const Formula*> formulasToSatisfy, AtomConjunction& atoms)
     {
         std::vector<const Formula*> disjunctionsToSettle;
         while (!formulasToSatisfy.empty()) {
@@ -415,7 +430,7 @@ private:
             formulasToSatisfy.pop_back();
             switch (formula.kind) {
             case Formula::Kind::True: break;
-            case Formula::Kind::False: return false;
+            case Formula::Kind::False: return std::nullopt;
             case Formula::Kind::Atom: addTo(atoms, {Truth::DependsOnTheUnknowns, formula.atom}); break;
             case Formula::Kind::AllOf:
                 for (const Formula& operand : formula.operands) {
@@ -425,29 +440,26 @@ private:
             case Formula::Kind::AnyOf: disjunctionsToSettle.push_back(&formula); break;
             }
         }
-        if (!conjunctionHasSolution(atoms)) {
-            return false;
-        }
-        if (disjunctionsToSettle.empty()) {
-            return true;
-        }
+        return disjunctionsToSettle;
+    }
+
+    bool someOperandOfTheLastDisjunctionGivesSolution(std::vector<const Formula*> disjunctionsToSettle, const AtomConjunction& atoms)
+    {
         if (++settledDisjunctionCount > maximumDisjunctionsSettledAtOnce) {
-            throw SolverLimitExceeded("Algex: a linear condition combines too many disjunctions for the reference solver");
+            throw SolverLimitExceeded("Algex: a linear condition combines too many disjunctions for the solver");
         }
         const Formula& disjunction = *disjunctionsToSettle.back();
         disjunctionsToSettle.pop_back();
-        bool someOperandGivesSolution = false;
-        for (const Formula& operand : disjunction.operands) {
+        const bool someOperandGivesSolution = std::ranges::any_of(disjunction.operands, [&](const Formula& operand) {
             std::vector<const Formula*> formulasWithThisOperand = disjunctionsToSettle;
             formulasWithThisOperand.push_back(&operand);
-            if (someConjunctionHasSolution(std::move(formulasWithThisOperand), atoms)) {
-                someOperandGivesSolution = true;
-                break;
-            }
-        }
+            return someConjunctionHasSolution(std::move(formulasWithThisOperand), atoms);
+        });
         --settledDisjunctionCount;
         return someOperandGivesSolution;
     }
+
+    // ─── One conjunction, one unknown at a time ──────────────────────────────
 
     bool conjunctionHasSolution(const AtomConjunction& everyAtom)
     {
@@ -464,6 +476,35 @@ private:
         return someValueOfUnknownGivesSolution(atoms, choice.unknown);
     }
 
+    // The unknown of an inequality that mentions one unknown only: such an atom bounds it by a number.
+    [[nodiscard]] std::optional<std::size_t> unknownBoundedByANumber(const Atom& atom) const
+    {
+        if (atom.relation != Relation::AtMostZero) {
+            return std::nullopt;
+        }
+        std::optional<std::size_t> onlyUnknown;
+        for (std::size_t unknown = 0; unknown < unknownCount; ++unknown) {
+            if (atom.form.coefficients[unknown] == 0) {
+                continue;
+            }
+            if (onlyUnknown) {
+                return std::nullopt;
+            }
+            onlyUnknown = unknown;
+        }
+        return onlyUnknown;
+    }
+
+    // coefficient × unknown + constant <= 0
+    [[nodiscard]] Atom boundOfUnknownByANumber(std::size_t unknown, Integer coefficient, Integer constant) const
+    {
+        Atom bound;
+        bound.form.coefficients.assign(unknownCount, 0);
+        bound.form.coefficients[unknown] = coefficient;
+        bound.form.constant = constant;
+        return bound;
+    }
+
     // Among the atoms that bound one unknown by a number,  number <= unknown  or  unknown <= number,  only the tightest
     // on each side matters. An atom in lowest terms that mentions one unknown has coefficient 1 or -1.
     AtomConjunction withTheTightestBoundsOnly(const AtomConjunction& atoms) const
@@ -472,73 +513,44 @@ private:
             std::optional<Integer> constantOfTheLowerBound;
             std::optional<Integer> constantOfTheUpperBound;
         };
-        const auto onlyUnknownOf = [&](const Atom& atom) -> std::optional<std::size_t> {
-            std::optional<std::size_t> onlyUnknown;
-            for (std::size_t unknown = 0; unknown < unknownCount; ++unknown) {
-                if (atom.form.coefficients[unknown] == 0) {
-                    continue;
-                }
-                if (onlyUnknown) {
-                    return std::nullopt;
-                }
-                onlyUnknown = unknown;
-            }
-            return atom.relation == Relation::AtMostZero ? onlyUnknown : std::nullopt;
-        };
-
         std::vector<TightestBounds> tightestBoundsOf(unknownCount);
         AtomConjunction kept;
         kept.reserve(atoms.size());
         for (const Atom& atom : atoms) {
-            const std::optional<std::size_t> unknown = onlyUnknownOf(atom);
+            const std::optional<std::size_t> unknown = unknownBoundedByANumber(atom);
             if (!unknown) {
                 kept.push_back(atom);
                 continue;
             }
-            std::optional<Integer>& tightestConstant = atom.form.coefficients[*unknown] < 0 ? tightestBoundsOf[*unknown].constantOfTheLowerBound : tightestBoundsOf[*unknown].constantOfTheUpperBound;
+            const bool isLowerBound = atom.form.coefficients[*unknown] < 0;
+            std::optional<Integer>& tightestConstant = isLowerBound ? tightestBoundsOf[*unknown].constantOfTheLowerBound : tightestBoundsOf[*unknown].constantOfTheUpperBound;
             tightestConstant = tightestConstant ? std::max(*tightestConstant, atom.form.constant) : atom.form.constant;
         }
         for (std::size_t unknown = 0; unknown < unknownCount; ++unknown) {
-            const auto keepBound = [&](std::optional<Integer> constant, Integer coefficient) {
-                if (constant) {
-                    Atom bound;
-                    bound.form.coefficients.assign(unknownCount, 0);
-                    bound.form.coefficients[unknown] = coefficient;
-                    bound.form.constant = *constant;
-                    kept.push_back(std::move(bound));
-                }
-            };
-            keepBound(tightestBoundsOf[unknown].constantOfTheLowerBound, -1);
-            keepBound(tightestBoundsOf[unknown].constantOfTheUpperBound, 1);
+            if (const std::optional<Integer> constant = tightestBoundsOf[unknown].constantOfTheLowerBound) {
+                kept.push_back(boundOfUnknownByANumber(unknown, -1, *constant));
+            }
+            if (const std::optional<Integer> constant = tightestBoundsOf[unknown].constantOfTheUpperBound) {
+                kept.push_back(boundOfUnknownByANumber(unknown, 1, *constant));
+            }
         }
         return kept;
     }
 
-    // The unknown whose elimination splits the conjunction the least: one that pairs its bounds if there is one,
-    // otherwise the one with the smallest common coefficient.
-    UnknownToEliminate unknownToEliminateFirst(const AtomConjunction& atoms) const
+    [[nodiscard]] std::vector<CostOfUnknown> costOfEachUnknown(const AtomConjunction& atoms) const
     {
-        struct Cost {
-            bool isMentioned = false;
-            bool isInDivisibility = false;
-            Integer commonCoefficient = 1;
-            std::size_t lowerBoundCount = 0;
-            std::size_t upperBoundCount = 0;
-
-            [[nodiscard]] bool pairsItsBounds() const { return commonCoefficient == 1 && !isInDivisibility; }
-            [[nodiscard]] auto rank() const { return std::tuple(!pairsItsBounds(), commonCoefficient, lowerBoundCount * (pairsItsBounds() ? upperBoundCount : 1)); }
-        };
-        std::vector<Cost> costs(unknownCount);
+        std::vector<CostOfUnknown> costs(unknownCount);
         for (const Atom& atom : atoms) {
             for (std::size_t unknown = 0; unknown < unknownCount; ++unknown) {
                 const Integer coefficient = atom.form.coefficients[unknown];
                 if (coefficient == 0) {
                     continue;
                 }
-                Cost& cost = costs[unknown];
+                CostOfUnknown& cost = costs[unknown];
                 const Integer magnitude = magnitudeOf(coefficient);
                 cost.isMentioned = true;
-                cost.commonCoefficient = productWithoutOverflow(cost.commonCoefficient / std::gcd(cost.commonCoefficient, magnitude), magnitude).value_or(std::numeric_limits<Integer>::max());
+                const Integer coefficientWithoutTheCommonPart = cost.commonCoefficient / std::gcd(cost.commonCoefficient, magnitude);
+                cost.commonCoefficient = productWithoutOverflow(coefficientWithoutTheCommonPart, magnitude).value_or(std::numeric_limits<Integer>::max());
                 if (atom.relation != Relation::AtMostZero) {
                     cost.isInDivisibility = true;
                 } else if (coefficient < 0) {
@@ -548,6 +560,14 @@ private:
                 }
             }
         }
+        return costs;
+    }
+
+    // The unknown whose elimination splits the conjunction the least: one that pairs its bounds if there is one,
+    // otherwise the one with the smallest common coefficient. Every atom mentions an unknown, so there is one to choose.
+    UnknownToEliminate unknownToEliminateFirst(const AtomConjunction& atoms) const
+    {
+        const std::vector<CostOfUnknown> costs = costOfEachUnknown(atoms);
         std::size_t cheapest = unknownCount;
         for (std::size_t unknown = 0; unknown < unknownCount; ++unknown) {
             if (costs[unknown].isMentioned && (cheapest == unknownCount || costs[unknown].rank() < costs[cheapest].rank())) {
@@ -589,7 +609,7 @@ private:
         const BoundsOfUnknown bounds = boundsOf(atoms, unknown);
         for (const LinearForm& lowerBound : bounds.lowerBounds) {
             for (const LinearForm& oppositeOfUpperBound : bounds.oppositesOfUpperBounds) {
-                if (!addTo(withoutTheUnknown, reduced(Relation::AtMostZero, sumOfForms(lowerBound, oppositeOfUpperBound)))) {
+                if (!addTo(withoutTheUnknown, reducedInequality(sumOfForms(lowerBound, oppositeOfUpperBound)))) {
                     return std::nullopt;
                 }
             }
@@ -599,38 +619,37 @@ private:
 
     // Cooper's step on a conjunction. The unknown is first replaced by its product with the common coefficient, which
     // must then be a multiple of that coefficient. If some value suits, one does among: each lower bound, and the
-    // values that follow it within one period of the divisibility atoms.
+    // values that follow it within one period of the divisibility atoms. There is a lower bound: the least value that
+    // the unknown may take.
     bool someValueOfUnknownGivesSolution(const AtomConjunction& atoms, std::size_t unknown)
     {
         const AtomConjunction rescaled = withUnitCoefficient(atoms, unknown);
-        BoundsOfUnknown bounds = boundsOf(rescaled, unknown);
+        const BoundsOfUnknown bounds = boundsOf(rescaled, unknown);
+        if (const std::optional<bool> answer = answerOfBoundsThatDifferByANumber(rescaled, unknown, bounds)) {
+            return *answer;
+        }
+        return someValueFromALowerBoundGivesSolution(rescaled, unknown, bounds);
+    }
 
+    // A lower bound above an upper bound leaves no value, and a lower bound equal to an upper bound leaves one: both
+    // settle the question, and are seen at once when the two bounds differ by a number.
+    std::optional<bool> answerOfBoundsThatDifferByANumber(const AtomConjunction& rescaled, std::size_t unknown, const BoundsOfUnknown& bounds)
+    {
         for (const LinearForm& lowerBound : bounds.lowerBounds) {
             for (const LinearForm& oppositeOfUpperBound : bounds.oppositesOfUpperBounds) {
                 const LinearForm lowerMinusUpper = sumOfForms(lowerBound, oppositeOfUpperBound);
-                if (!mentionsNoUnknown(lowerMinusUpper)) {
+                if (!mentionsNoUnknown(lowerMinusUpper) || lowerMinusUpper.constant < 0) {
                     continue;
                 }
-                if (lowerMinusUpper.constant > 0) {
-                    return false;
-                }
-                if (lowerMinusUpper.constant == 0) {
-                    return valueGivesSolution(rescaled, unknown, lowerBound, false);
-                }
+                return lowerMinusUpper.constant == 0 && valueGivesSolution(rescaled, unknown, lowerBound);
             }
         }
+        return std::nullopt;
+    }
 
-        if (bounds.lowerBounds.empty()) {
-            LinearForm residue;
-            residue.coefficients.assign(unknownCount, 0);
-            for (residue.constant = 0; residue.constant < bounds.periodOfDivisibilities; ++residue.constant) {
-                if (valueGivesSolution(rescaled, unknown, residue, true)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
+    // When every lower bound is a number, the greatest one stands for all.
+    bool someValueFromALowerBoundGivesSolution(const AtomConjunction& rescaled, std::size_t unknown, BoundsOfUnknown bounds)
+    {
         if (std::ranges::all_of(bounds.lowerBounds, mentionsNoUnknown)) {
             const LinearForm greatest = *std::ranges::max_element(bounds.lowerBounds, {}, &LinearForm::constant);
             bounds.lowerBounds = {greatest};
@@ -638,7 +657,7 @@ private:
         for (const LinearForm& lowerBound : bounds.lowerBounds) {
             LinearForm value = lowerBound;
             for (Integer step = 0; step < bounds.periodOfDivisibilities; ++step) {
-                if (valueGivesSolution(rescaled, unknown, value, false)) {
+                if (valueGivesSolution(rescaled, unknown, value)) {
                     return true;
                 }
                 value.constant = checkedSum(value.constant, 1);
@@ -647,9 +666,7 @@ private:
         return false;
     }
 
-    // The same conjunction once the unknown stands for its product with the least common multiple of its coefficients:
-    // the coefficient becomes 1 or -1 in the inequalities and 1 in the divisibility atoms.
-    AtomConjunction withUnitCoefficient(const AtomConjunction& atoms, std::size_t unknown) const
+    static Integer commonCoefficientOf(const AtomConjunction& atoms, std::size_t unknown)
     {
         Integer commonCoefficient = 1;
         for (const Atom& atom : atoms) {
@@ -657,19 +674,34 @@ private:
                 commonCoefficient = leastCommonMultiple(commonCoefficient, magnitudeOf(atom.form.coefficients[unknown]));
             }
         }
+        return commonCoefficient;
+    }
+
+    // The atom once the unknown stands for its product with the common coefficient: an inequality keeps the sign of
+    // its coefficient, which becomes 1 or -1, and a divisibility atom is scaled until its coefficient is 1.
+    static Atom withUnknownScaledTo(Integer commonCoefficient, const Atom& atom, std::size_t unknown)
+    {
+        const Integer coefficient = atom.form.coefficients[unknown];
+        const Integer factor = commonCoefficient / magnitudeOf(coefficient);
+        if (atom.relation == Relation::AtMostZero) {
+            Atom rescaled{Relation::AtMostZero, 1, scaledBy(atom.form, factor)};
+            rescaled.form.coefficients[unknown] = coefficient < 0 ? -1 : 1;
+            return rescaled;
+        }
+        Atom rescaled{atom.relation, checkedProduct(atom.divisor, factor), scaledBy(atom.form, coefficient > 0 ? factor : -factor)};
+        rescaled.form.coefficients[unknown] = 1;
+        return rescaled;
+    }
+
+    // The same conjunction once the unknown stands for its product with the least common multiple of its coefficients,
+    // of which it must then be a multiple.
+    AtomConjunction withUnitCoefficient(const AtomConjunction& atoms, std::size_t unknown) const
+    {
+        const Integer commonCoefficient = commonCoefficientOf(atoms, unknown);
         AtomConjunction rescaled;
         rescaled.reserve(atoms.size() + 1);
         for (const Atom& atom : atoms) {
-            const Integer coefficient = atom.form.coefficients[unknown];
-            if (coefficient == 0) {
-                rescaled.push_back(atom);
-                continue;
-            }
-            const bool isInequality = atom.relation == Relation::AtMostZero;
-            const Integer factor = commonCoefficient / magnitudeOf(coefficient);
-            Atom rescaledAtom{atom.relation, isInequality ? 1 : checkedProduct(atom.divisor, factor), scaledBy(atom.form, isInequality || coefficient > 0 ? factor : -factor)};
-            rescaledAtom.form.coefficients[unknown] = isInequality && coefficient < 0 ? -1 : 1;
-            rescaled.push_back(std::move(rescaledAtom));
+            rescaled.push_back(atom.form.coefficients[unknown] == 0 ? atom : withUnknownScaledTo(commonCoefficient, atom, unknown));
         }
         if (commonCoefficient > 1) {
             Atom isMultipleOfTheCoefficient{Relation::Divisible, commonCoefficient, {}};
@@ -681,8 +713,7 @@ private:
     }
 
     // Whether the conjunction has a solution once the unknown, of coefficient 1 or -1, takes the value.
-    // Far below every bound, the upper bounds hold whatever the value, and only the divisibility atoms look at it.
-    bool valueGivesSolution(const AtomConjunction& atoms, std::size_t unknown, const LinearForm& value, bool isFarBelowEveryBound)
+    bool valueGivesSolution(const AtomConjunction& atoms, std::size_t unknown, const LinearForm& value)
     {
         AtomConjunction withTheValue;
         withTheValue.reserve(atoms.size());
@@ -690,8 +721,6 @@ private:
             const Integer coefficient = atom.form.coefficients[unknown];
             if (coefficient == 0) {
                 withTheValue.push_back(atom);
-            } else if (isFarBelowEveryBound && atom.relation == Relation::AtMostZero) {
-                continue;
             } else if (!addTo(withTheValue, reduced(atom.relation, sumOfForms(withoutUnknown(atom.form, unknown), scaledBy(value, coefficient)), atom.divisor))) {
                 return false;
             }
@@ -702,16 +731,51 @@ private:
     static constexpr std::size_t maximumDisjunctionsSettledAtOnce = 1000;
 
     std::size_t unknownCount;
+    Integer maximumSteps;
     Integer stepCount = 0;
     std::size_t settledDisjunctionCount = 0;
 };
 
 }
 
-bool conditionHasSolution(const KernelPattern& pattern, const KernelRule& rule, std::span<const AllowedValues> allowedValues)
+std::optional<AllowedValues> valuesInBoth(AllowedValues first, AllowedValues second)
 {
-    const ConditionReader reader(pattern, allowedValues);
-    return ConjunctionSolver(reader.numberOfUnknowns()).formulaHasSolution(reader.formulaOfTheConditionInsideTheBox(rule.condition));
+    const AllowedValues both{std::max(first.least, second.least), std::min(first.most, second.most)};
+    return both.least <= both.most ? std::optional(both) : std::nullopt;
+}
+
+std::optional<AllowedValues> valuesInEither(AllowedValues first, AllowedValues second)
+{
+    const auto [low, high] = std::ranges::minmax(first, second);
+    const bool someValueLiesBetween = low.most < high.least - 1;
+    return someValueLiesBetween ? std::nullopt : std::optional(AllowedValues{low.least, std::max(low.most, high.most)});
+}
+
+std::optional<ValuationBox> intersectionOf(const ValuationBox& first, const ValuationBox& second)
+{
+    for (std::size_t variable = 0; variable < first.size(); ++variable) {
+        if (!valuesInBoth(first[variable], second[variable])) {
+            return std::nullopt;
+        }
+    }
+    ValuationBox common(first.size());
+    for (std::size_t variable = 0; variable < first.size(); ++variable) {
+        common[variable] = *valuesInBoth(first[variable], second[variable]);
+    }
+    return common;
+}
+
+bool conditionHasSolution(const KernelPattern& pattern, ConditionIndex condition, std::span<const AllowedValues> allowedValues, Integer maximumSteps)
+{
+    return answerOfTheSolver(pattern, condition, allowedValues, maximumSteps).hasSolution;
+}
+
+AnswerOfTheSolver answerOfTheSolver(const KernelPattern& pattern, ConditionIndex condition, std::span<const AllowedValues> allowedValues, Integer maximumSteps)
+{
+    const ConditionReader reader(pattern, condition, allowedValues);
+    ConjunctionSolver solver(reader.numberOfUnknowns(), maximumSteps);
+    const bool hasSolution = solver.formulaHasSolution(reader.formulaOfTheConditionInsideTheBox());
+    return {hasSolution, solver.stepsTaken()};
 }
 
 }

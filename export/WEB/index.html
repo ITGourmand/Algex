@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Algex</title>
+<style>
+    :root { color-scheme: light dark; }
+    body { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 Georgia, serif; }
+    h2 { margin: 2rem 0 0.5rem; font-size: 1.1rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th { text-align: left; font-weight: normal; font-style: italic; }
+    td { padding: 0; border: 1px solid GrayText; }
+    td:nth-child(1) { width: 20%; }
+    td:nth-child(3) { width: 30%; }
+    td input { width: 100%; border: none; }
+    input, textarea { box-sizing: border-box; padding: 0.3rem 0.4rem; border: 1px solid GrayText; }
+    input, textarea, pre, code { font: 0.9rem/1.5 ui-monospace, Consolas, monospace; }
+    textarea { width: 100%; }
+    button { font-family: inherit; font-size: 0.9rem; }
+    #seed { width: 5rem; }
+    pre { overflow-x: auto; margin: 0.5rem 0; }
+    pre:empty { display: none; }
+    .accepted { color: light-dark(darkgreen, lightgreen); }
+    .refused { color: light-dark(firebrick, lightsalmon); }
+</style>
+</head>
+<body>
+
+<h1>Algex</h1>
+<p>Regular expressions with rules that call one another and counts tied by linear conditions.
+<a href="https://github.com/ITGourmand/Algex">Source</a></p>
+<p>Examples: <span id="examples"></span></p>
+
+<h2>Rules</h2>
+<p>The first rule matches the whole word. <code>&lt;Name&gt;</code> calls a rule.</p>
+<table>
+    <thead><tr><th>Name</th><th>Expression</th><th>Condition</th></tr></thead>
+    <tbody id="rules"></tbody>
+</table>
+<pre id="messages"></pre>
+
+<h2><label for="word">Word</label></h2>
+<textarea id="word" rows="3" spellcheck="false"></textarea>
+<pre id="explanation" aria-live="polite"></pre>
+
+<h2>Words that are accepted</h2>
+<label>Seed <input id="seed" type="number" min="0" value="0"></label> (0: the first ones)
+<pre id="words"></pre>
+
+<script type="module">
+import { Pattern, Rules } from './algex.mjs';
+
+const examples = {
+    'sum': { rules: [['Sum', 'a{n}b{m}a{p}', 'p == n + m']], word: 'aabaaa', seed: 0 },
+    'crossed counts': { rules: [['Crossed', 'a{n}b{m}c{n}d{m}', '']], word: 'aabccd', seed: 0 },
+    'brackets': { rules: [['Brackets', String.raw`(\(<Brackets>\)|\[<Brackets>\])*`, '']], word: '([])()', seed: 0 },
+    'report': {
+        rules: [
+            ['Report', '(<Line>|<Comment>)*', ''],
+            ['Line', String.raw`<Word>: <Bar>\n`, ''],
+            ['Comment', String.raw`#[^\n]*\n`, ''],
+            ['Word', String.raw`\w+`, ''],
+            ['Bar', String.raw`\[={n}-{m}\]`, 'n + m == 10'],
+        ],
+        word: '# build status\ncpu: [=======---]\nram: [=====----]\n',
+        seed: 4,
+    },
+};
+const exampleCount = 8;
+
+const [exampleButtons, ruleRows, messages, word, explanation, seed, words]
+    = ['examples', 'rules', 'messages', 'word', 'explanation', 'seed', 'words'].map((id) => document.getElementById(id));
+let pattern;
+
+// ─── The table of rules ──────────────────────────────────────────────────────
+
+const textsOf = (row) => Array.from(row.querySelectorAll('input'), (input) => input.value);
+const isBlank = (row) => textsOf(row).every((text) => text === '');
+
+function addRow(texts = ['', '', '']) {
+    const row = ruleRows.insertRow();
+    ['Name', 'Expression', 'Condition'].forEach((label, column) => {
+        const input = document.createElement('input');
+        input.value = texts[column];
+        input.ariaLabel = label;
+        input.spellcheck = false;
+        row.insertCell().append(input);
+    });
+}
+
+function keepABlankRowAtTheEnd() {
+    if (!isBlank(ruleRows.lastElementChild)) {
+        addRow();
+    }
+}
+
+// Each rule is given the rules that its expression calls.
+function writtenRules() {
+    const rules = Array.from(ruleRows.rows).filter((row) => !isBlank(row)).map(textsOf).map(([name, expression, condition]) => {
+        const rule = new Rules(name, expression);
+        rule.setCondition(condition);
+        return rule;
+    });
+    for (const rule of rules) {
+        rule.add(...rules.filter((other) => other !== rule && rule.expression().includes(`<${other.name()}>`)));
+    }
+    return rules;
+}
+
+// ─── What is shown ───────────────────────────────────────────────────────────
+
+function showTheAnswer(output, answer) {
+    try {
+        output.textContent = pattern.has_value() ? answer() : '';
+    } catch (error) {
+        output.textContent = error.message;
+    }
+}
+
+function explainTheWord() {
+    showTheAnswer(explanation, () => pattern.explain(word.value));
+    explanation.className = explanation.textContent.startsWith('accepted') ? 'accepted' : 'refused';
+}
+
+function generateWords() {
+    showTheAnswer(words, () => pattern.generate(exampleCount, seed.valueAsNumber || 0).map((example) => JSON.stringify(example)).join('\n'));
+}
+
+function compileTheRules() {
+    const [firstRule] = writtenRules();
+    pattern = Pattern.compile(firstRule ?? '');
+    messages.textContent = pattern.has_value() ? pattern.warnings() : pattern.error();
+    messages.className = pattern.has_value() ? '' : 'refused';
+    explainTheWord();
+    generateWords();
+}
+
+function show(example) {
+    ruleRows.replaceChildren();
+    example.rules.forEach(addRow);
+    addRow();
+    word.value = example.word;
+    seed.value = example.seed;
+    compileTheRules();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+for (const [name, example] of Object.entries(examples)) {
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.onclick = () => show(example);
+    exampleButtons.append(button, ' ');
+}
+ruleRows.oninput = () => {
+    keepABlankRowAtTheEnd();
+    compileTheRules();
+};
+word.oninput = explainTheWord;
+seed.oninput = generateWords;
+show(examples.sum);
+</script>
+</body>
+</html>

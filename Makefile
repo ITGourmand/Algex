@@ -192,12 +192,14 @@ WEB_OBJ_DIR      := $(WEB_DIR)/obj
 WEB_BIN_DIR      := $(WEB_DIR)/bin
 WEB_DEPENDENCIES := $(call dependency_roots,web)
 WEB_OBJECTS      := $(patsubst %.cpp,$(WEB_OBJ_DIR)/%.o,$(LIBRARY_SOURCES) $(wildcard $(WEB_EXPORT_DIR)/*.cpp))
+WEB_LIBRARY      := $(WEB_BIN_DIR)/_$(MODULE).mjs
+WEB_FILES        := $(patsubst $(WEB_EXPORT_DIR)/%,$(WEB_BIN_DIR)/%,$(wildcard $(WEB_EXPORT_DIR)/*.mjs $(WEB_EXPORT_DIR)/*.mts $(WEB_EXPORT_DIR)/*.html))
 WEB_MODULE       := $(WEB_BIN_DIR)/$(MODULE).mjs
 WEB_PACKAGE      := $(WEB_BIN_DIR)/package.json
 WEB_CXXFLAGS     := -std=$(WEB_CXX_STANDARD) -O3 -fwasm-exceptions $(WARNINGS) -I$(INC_DIR) $(call dependency_includes,$(WEB_DEPENDENCIES)) $(call dependency_flags,$(WEB_DEPENDENCIES),compile-flags) $(DEFINES)
-WEB_LDFLAGS      := -O3 -fwasm-exceptions -lembind -sMODULARIZE=1 -sEXPORT_ES6=1 -sSINGLE_FILE=1 -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH=1
+WEB_LDFLAGS      := -O3 -fwasm-exceptions -lembind -sMODULARIZE=1 -sEXPORT_ES6=1 -sSINGLE_FILE=1 -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1MB
 WEB_LDLIBS       := $(call dependency_libraries,$(WEB_DEPENDENCIES),*.a) $(call dependency_flags,$(WEB_DEPENDENCIES),link-flags)
-WEB_OUTPUTS      := $(WEB_MODULE) $(WEB_PACKAGE)
+WEB_OUTPUTS      := $(WEB_LIBRARY) $(WEB_FILES) $(WEB_PACKAGE)
 
 # ─── The parts: linux, windows, macos, python, web ───────────────────────────
 
@@ -331,12 +333,16 @@ $(PYTHON_PACKAGE_DIR)/py.typed:
 
 $(PYTHON_STUBS): $(PYTHON_EXTENSION) $(filter %.py,$(PYTHON_FILES))
 	@echo "🐍 $@"
-	$(Q)PYTHONPATH=$(PYTHON_BIN_DIR) PYTHONPYCACHEPREFIX=$(abspath $(PYTHON_OBJ_DIR))/pycache $(PYTHON) -m nanobind.stubgen -q -m $(MODULE)._$(MODULE) -o $@
+	$(Q)PYTHONPATH=$(PYTHON_BIN_DIR) PYTHONPYCACHEPREFIX=$(abspath $(PYTHON_OBJ_DIR))/pycache $(PYTHON) -m nanobind.stubgen -q -P -m $(MODULE)._$(MODULE) -o $@
 
-$(WEB_MODULE): $(WEB_OBJECTS)
+$(WEB_LIBRARY): $(WEB_OBJECTS)
 	@mkdir -p $(@D)
 	@echo "🌐 $@"
 	$(Q)$(EMXX) $^ $(WEB_LDLIBS) -o $@ $(WEB_LDFLAGS)
+
+$(WEB_BIN_DIR)/%: $(WEB_EXPORT_DIR)/%
+	@mkdir -p $(@D)
+	$(Q)cp $< $@
 
 $(WEB_OBJ_DIR)/%.o: %.cpp $(VERSION_FILE)
 	@mkdir -p $(@D)

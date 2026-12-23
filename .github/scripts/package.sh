@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts a built Algex in a release archive and prints its path.
 #   native: bin/ (the program and the runtime files of the dependencies), lib/libAlgex.a, include/Algex/*.hpp
-#   web:    the WebAssembly module of .build/Web
+#   web:    the JavaScript module of .build/Web, WebAssembly included, and the demonstration page
 # README.md, VERSION and LICENSE (when present) go along.
 #
 #   package.sh <linux | windows | macos | web> <tag>

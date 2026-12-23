@@ -68,7 +68,14 @@ inline int runRegisteredTests(std::string_view nameFilter)
         } catch (const std::exception& error) {
             ++failureCount;
             std::println("✗ {}: unexpected exception: {}", test.name, error.what());
+        } catch (...) {
+            ++failureCount;
+            std::println("✗ {}: unexpected exception, which is not a std::exception", test.name);
         }
+    }
+    if (runCount == 0) {
+        std::println("no test has a name that holds \"{}\"", nameFilter);
+        return 1;
     }
     std::println("{} passed, {} failed", runCount - failureCount, failureCount);
     return failureCount == 0 ? 0 : 1;

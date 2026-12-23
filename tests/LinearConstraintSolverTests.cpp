@@ -1,44 +1,47 @@
 #include "Algex/Algex.hpp"
-#include "Algex/Overloaded.hpp"
+#include "Algex/ConditionAnswers.hpp"
+#include "tools/LanguageEnumeration.hpp"
 #include "tools/PatternTesting.hpp"
+#include "tools/RandomKernels.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <format>
-#include <optional>
 #include <source_location>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
 #include <vector>
 
 using namespace Algex;
 using PatternTesting::compiled;
+using PatternTesting::kernelOf;
 using PatternTesting::RepeatableRandom;
+using PatternTesting::TestedRules;
+using RandomKernels::randomCondition;
 using Testing::expectEqual;
 using Testing::expectTrue;
 
 namespace {
 
 // A rule whose variables are all bound to the empty word, so that only its condition matters.
-Pattern patternOfCondition(std::string_view variables, std::string_view condition, std::source_location location = std::source_location::current())
+TestedRules ruleOfCondition(std::string_view variables, std::string_view condition)
 {
-    std::string source = "C = '' ";
+    std::string expression = "()";
     for (const char variable : variables) {
-        source += std::format("''{{{}}} ", variable);
+        expression += std::format("(){{{}}}", variable);
     }
-    return compiled(source + "where " + std::string(condition), location);
+    return {std::move(expression), std::string(condition)};
 }
 
 bool hasSolution(std::string_view variables, std::string_view condition, const ValuationBox& box, std::source_location location = std::source_location::current())
 {
-    const Pattern pattern = patternOfCondition(variables, condition, location);
-    const KernelRule& rule = pattern.kernel().rules[0];
+    const KernelPattern kernel = kernelOf(ruleOfCondition(variables, condition), location);
+    const KernelRule& rule = kernel.rules[0];
     ValuationBox boxOfEveryVariable(rule.variableNames.size());
     std::ranges::copy(box, boxOfEveryVariable.begin());
-    return conditionHasSolution(pattern.kernel(), rule, boxOfEveryVariable);
+    return conditionHasSolution(kernel, rule.condition, boxOfEveryVariable);
 }
 
 bool hasSolution(std::string_view variables, std::string_view condition, std::source_location location = std::source_location::current())
@@ -48,31 +51,12 @@ bool hasSolution(std::string_view variables, std::string_view condition, std::so
 
 constexpr AllowedValues exactly(Integer value)
 {
-    return {value, true};
+    return AllowedValues::exactly(value);
 }
 
 constexpr AllowedValues atLeast(Integer value)
 {
-    return {value, false};
-}
-
-bool holds(const KernelPattern& pattern, ConditionIndex condition, const std::vector<Integer>& values)
-{
-    const auto valueOf = [&](const LinearExpression& expression) {
-        Integer value = expression.constant;
-        for (const ScaledVariable& scaledVariable : expression.scaledVariables) {
-            value += scaledVariable.coefficient * values[scaledVariable.variable];
-        }
-        return value;
-    };
-    return std::visit(
-        Overloaded{
-            [&](const AtMostZero& atMostZero) { return valueOf(atMostZero.expression) <= 0; },
-            [&](const Conjunction& conjunction) { return std::ranges::all_of(conjunction.operands, [&](ConditionIndex operand) { return holds(pattern, operand, values); }); },
-            [&](const Disjunction& disjunction) { return std::ranges::any_of(disjunction.operands, [&](ConditionIndex operand) { return holds(pattern, operand, values); }); },
-            [&](const Negation& negation) { return !holds(pattern, negation.operand, values); },
-        },
-        pattern.conditions[condition]);
+    return AllowedValues::atLeast(value);
 }
 
 // Tries every valuation of the box whose values stay at or below the limit.
@@ -86,11 +70,11 @@ bool someValuationUpToHolds(const KernelPattern& pattern, const KernelRule& rule
         }
     }
     for (;;) {
-        if (holds(pattern, rule.condition, values)) {
+        if (LanguageEnumeration::conditionHolds(pattern, rule.condition, values)) {
             return true;
         }
         std::size_t variable = 0;
-        while (variable < box.size() && (box[variable].isExact || values[variable] == limit)) {
+        while (variable < box.size() && values[variable] == std::min(box[variable].most, limit)) {
             values[variable] = box[variable].least;
             ++variable;
         }
@@ -99,30 +83,6 @@ bool someValuationUpToHolds(const KernelPattern& pattern, const KernelRule& rule
         }
         ++values[variable];
     }
-}
-
-ConditionIndex randomCondition(KernelPattern& pattern, RepeatableRandom& random, std::size_t variableCount, int depth)
-{
-    if (depth == 0 || random.oneTimeIn(3)) {
-        LinearExpression expression;
-        expression.constant = random.between(-9, 9);
-        for (VariableIndex variable = 0; variable < variableCount; ++variable) {
-            const int coefficient = random.oneTimeIn(3) ? 0 : random.between(-4, 4);
-            if (coefficient != 0) {
-                expression.scaledVariables.push_back({variable, coefficient});
-            }
-        }
-        return pattern.add(AtMostZero{std::move(expression)});
-    }
-    if (random.oneTimeIn(5)) {
-        return pattern.add(Negation{randomCondition(pattern, random, variableCount, depth - 1)});
-    }
-    std::vector<ConditionIndex> operands;
-    const int operandCount = random.between(2, 3);
-    for (int operand = 0; operand < operandCount; ++operand) {
-        operands.push_back(randomCondition(pattern, random, variableCount, depth - 1));
-    }
-    return random.oneTimeIn(2) ? pattern.add(Conjunction{std::move(operands)}) : pattern.add(Disjunction{std::move(operands)});
 }
 
 }
@@ -136,7 +96,24 @@ TEST_CASE(boxesIntersectVariableByVariable)
     expectTrue(intersectionOf({exactly(2)}, {exactly(2)}) == ValuationBox{exactly(2)}, "the same exact value");
     expectTrue(!intersectionOf({exactly(2)}, {exactly(3)}), "two different exact values");
     expectTrue(!intersectionOf({exactly(2)}, {atLeast(3)}) && !intersectionOf({atLeast(3)}, {exactly(2)}), "an exact value below the minimum");
+    expectTrue(intersectionOf({{2, 6}}, {{4, 9}}) == ValuationBox{{4, 6}} && intersectionOf({{2, 6}}, {{6, 9}}) == ValuationBox{exactly(6)}, "what two ranges share");
+    expectTrue(intersectionOf({{2, 6}}, {atLeast(3)}) == ValuationBox{{3, 6}} && !intersectionOf({{2, 6}}, {atLeast(7)}), "a range and a minimum");
     expectTrue(intersectionOf({}, {}) == ValuationBox{}, "no variable at all");
+}
+
+TEST_CASE(valuesOfTwoRanges)
+{
+    expectTrue(valuesInBoth({2, 6}, {4, 9}) == AllowedValues{4, 6} && valuesInBoth(atLeast(3), exactly(3)) == exactly(3), "what both allow");
+    expectTrue(!valuesInBoth({2, 6}, atLeast(7)) && !valuesInBoth(exactly(2), exactly(3)), "nothing");
+    expectTrue(valuesInEither({2, 6}, {4, 9}) == AllowedValues{2, 9} && valuesInEither(exactly(3), exactly(2)) == AllowedValues{2, 3}, "ranges that share values or follow each other");
+    expectTrue(valuesInEither(atLeast(5), {0, 4}) == atLeast(0) && valuesInEither({1, 9}, {2, 3}) == AllowedValues{1, 9}, "a range without end, and one inside the other");
+    expectTrue(!valuesInEither(exactly(2), exactly(4)) && !valuesInEither(atLeast(6), {0, 4}), "a value between them is in neither");
+}
+
+TEST_CASE(allowedValuesTellWhatTheyAre)
+{
+    expectTrue(exactly(3).isExact() && !atLeast(3).isExact() && !AllowedValues{3, 4}.isExact(), "one value, or several");
+    expectTrue(AllowedValues{}.isEveryValue() && atLeast(0).isEveryValue() && !atLeast(1).isEveryValue() && !AllowedValues{0, 7}.isEveryValue(), "every natural number, or some of them");
 }
 
 // ─── Conditions with a known answer ──────────────────────────────────────────
@@ -157,6 +134,8 @@ TEST_CASE(solverFindsValuesForUnboundedVariables)
     expectTrue(hasSolution("n", "n == 0") && hasSolution("n", "n <= 0"), "zero is a natural number");
     expectTrue(!hasSolution("n", "n == 2", {atLeast(3)}), "the minimum of the box excludes 2");
     expectTrue(hasSolution("n", "n != 3", {atLeast(3)}), "4 is allowed");
+    expectTrue(hasSolution("n", "n >= 5", {{2, 5}}) && !hasSolution("n", "n >= 6", {{2, 5}}), "the maximum of the box is 5");
+    expectTrue(hasSolution("nm", "n == 2*m", {{3, 5}, atLeast(0)}) && !hasSolution("nm", "n == 6*m", {{1, 5}, atLeast(0)}), "4 is even, and nothing from 1 to 5 is a multiple of 6");
     expectTrue(!hasSolution("n", "n < 5 and n > 5"), "an empty interval");
     expectTrue(hasSolution("n", "n > 4 and n < 6"), "the interval that holds 5 only");
     expectTrue(!hasSolution("n", "n > 4 and n < 5"), "no integer strictly between 4 and 5");
@@ -218,13 +197,13 @@ TEST_CASE(solverReportsNumbersThatLeaveTheSixtyFourBitRange)
 TEST_CASE(solverRefusesAConditionWithTooManyUnknowns)
 {
     const auto patternWhoseConditionSums = [](std::size_t variableCount) {
-        std::string source = "C = '' ";
+        std::string expression = "()";
         std::string sum = "0";
         for (std::size_t variable = 0; variable < variableCount; ++variable) {
-            source += std::format("''{{v{}}} ", variable);
+            expression += std::format("(){{v{}}}", variable);
             sum += std::format(" + v{}", variable);
         }
-        return compiled(source + "where " + sum + " == 7");
+        return compiled({std::move(expression), sum + " == 7"});
     };
     expectTrue(patternWhoseConditionSums(maximumUnknownsOfOneCondition).accepts(""), "as many unknowns as the limit allows");
     bool limitWasReported = false;
@@ -292,6 +271,41 @@ TEST_CASE(solverGivesUpOnAConditionThatTakesTooManySteps)
     expectTrue(limitWasReported || !answer, "eight values among 0 and 1 cannot all differ: the solver says no, or says that it gives up");
 }
 
+// ─── The answers that a computation remembers ────────────────────────────────
+
+TEST_CASE(conditionAnswersAreThoseOfTheSolverForEachRule)
+{
+    const KernelPattern kernel = kernelOf({{"A", "a{n}b{m}<B><C>", "n < m"}, {"B", "b{n}", "n == 3"}, {"C", "c{n}"}});
+    ConditionAnswers answers(kernel);
+    for (int time = 0; time < 2; ++time) {
+        expectTrue(answers.conditionHoldsSomewhereIn({exactly(4), atLeast(0)}, 0) && !answers.conditionHoldsSomewhereIn({exactly(4), {0, 4}}, 0), "4 < m");
+        expectTrue(!answers.conditionHoldsSomewhereIn({exactly(4)}, 1) && answers.conditionHoldsSomewhereIn({atLeast(0)}, 1), "the variable of another rule");
+        expectTrue(answers.conditionHoldsSomewhereIn({exactly(4)}, 2), "a rule without condition allows everything");
+        expectTrue(answers.answerWithinReach({exactly(4), exactly(5)}, 0) == true && answers.answerWithinReach({exactly(5), exactly(5)}, 0) == false, "one valuation");
+    }
+}
+
+TEST_CASE(conditionAnswersTellWhatIsBeyondTheSolver)
+{
+    constexpr Integer fewSteps = 100;
+    const KernelPattern hard = kernelOf({"a{n}b{m}", "1000003*n == 999983*m + 1"});
+    ConditionAnswers answers(hard, fewSteps);
+    for (int time = 0; time < 2; ++time) {
+        expectTrue(!answers.answerWithinReach({atLeast(0), atLeast(0)}, 0).has_value(), "no answer comes in a hundred steps");
+        bool limitWasReported = false;
+        try {
+            static_cast<void>(answers.conditionHoldsSomewhereIn({atLeast(0), atLeast(0)}, 0));
+        } catch (const SolverLimitExceeded&) {
+            limitWasReported = true;
+        }
+        expectTrue(limitWasReported, "and whoever needs one is told why there is none");
+        expectTrue(answers.answerWithinReach({exactly(1), exactly(1)}, 0) == false, "two numbers are no trouble");
+    }
+    const KernelPattern large = kernelOf({"a{n}b{m}", "n + m >= 0"});
+    ConditionAnswers answersThatLeaveTheRange(large);
+    expectTrue(!answersThatLeaveTheRange.answerWithinReach({exactly(9223372036854775807), exactly(2)}, 0).has_value(), "a sum that leaves the range is no answer either");
+}
+
 // ─── Against the enumeration of every valuation ──────────────────────────────
 
 TEST_CASE(solverAgreesWithTheEnumerationOnRandomConditions)
@@ -307,7 +321,8 @@ TEST_CASE(solverAgreesWithTheEnumerationOnRandomConditions)
         std::vector<std::string> names;
         for (VariableIndex variable = 0; variable < variableCount; ++variable) {
             names.push_back(std::format("v{}", variable));
-            box[variable] = random.oneTimeIn(4) ? exactly(random.between(0, 6)) : atLeast(random.oneTimeIn(2) ? 0 : random.between(0, 6));
+            const Integer least = random.oneTimeIn(2) ? 0 : random.between(0, 6);
+            box[variable] = random.oneTimeIn(4) ? exactly(least) : random.oneTimeIn(3) ? AllowedValues{least, least + random.between(1, 4)} : atLeast(least);
             requirements.push_back(pattern.add(AtMostZero{LinearExpression{-limit, {{variable, 1}}}}));
         }
         const ExpressionIndex body = pattern.add(Concatenation{});
@@ -315,7 +330,7 @@ TEST_CASE(solverAgreesWithTheEnumerationOnRandomConditions)
         pattern.rules.push_back(KernelRule{"C", false, body, condition, names});
 
         const bool expected = someValuationUpToHolds(pattern, pattern.rules[0], box, limit);
-        const bool actual = conditionHasSolution(pattern, pattern.rules[0], box);
+        const bool actual = conditionHasSolution(pattern, pattern.rules[0].condition, box);
         satisfiableCount += expected ? 1 : 0;
         expectTrue(actual == expected, std::format("trial {}: the solver says {} for {}", trial, actual, describeKernelPattern(pattern)));
     }

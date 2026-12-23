@@ -4,5 +4,5 @@
   "description": "Algex compiled to WebAssembly",
   "type": "module",
   "exports": "./algex.mjs",
-  "files": ["algex.mjs"]
+  "files": ["algex.mjs", "algex.d.mts", "_algex.mjs"]
 }

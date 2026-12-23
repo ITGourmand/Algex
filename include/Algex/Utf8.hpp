@@ -13,6 +13,15 @@ namespace Algex {
     return character <= 0x10FFFF && (character < 0xD800 || character > 0xDFFF);
 }
 
+// What is shown in the place of a byte that is not well-formed UTF-8.
+inline constexpr char32_t replacementCharacter = 0xFFFD;
+
+// A byte that goes on with the character that an earlier byte started.
+[[nodiscard]] constexpr bool isUtf8ContinuationByte(char byte)
+{
+    return (static_cast<unsigned char>(byte) & 0xC0) == 0x80;
+}
+
 struct DecodedCharacter {
     char32_t character = 0;
     std::size_t byteCount = 0;

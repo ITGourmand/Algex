@@ -34,4 +34,11 @@ using Integer = std::int64_t;
     return product;
 }
 
+// The remainder that lies between 0 and the divisor, whatever the sign of the dividend.
+[[nodiscard]] constexpr Integer flooredRemainder(Integer dividend, Integer positiveDivisor)
+{
+    const Integer remainder = dividend % positiveDivisor;
+    return remainder < 0 ? remainder + positiveDivisor : remainder;
+}
+
 }
