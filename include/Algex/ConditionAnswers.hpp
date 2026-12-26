@@ -13,8 +13,8 @@
 namespace Algex {
 
 // The questions that one computation asks about the conditions of a pattern. The same boxes come back for many words and
-// for many parts of a word, so the last answers are remembered. When the box gives one value to each variable that the
-// condition bears on, the answer is quicker to compute than to find, and it is not remembered.
+// for many parts of a word, so the last answers of the solver are remembered. An answer that a calculation gives is quicker
+// to compute than to find, and it is not remembered.
 class ConditionAnswers {
 public:
     explicit ConditionAnswers(const KernelPattern& kernelPattern, Integer maximumStepsOfOneQuestion = maximumStepsOfTheSolver,
@@ -34,6 +34,9 @@ public:
     // The ones that the condition of the rule bears on, in increasing order.
     [[nodiscard]] const std::vector<VariableIndex>& variablesInTheConditionOf(RuleIndex rule);
 
+    // Of the questions that are remembered.
+    [[nodiscard]] std::size_t byteCount() const { return questionsRemembered() * sizeof(Question) + valuesRemembered * sizeof(AllowedValues); }
+
     // What every question took so far. One that is beyond the solver counts for all the steps it was allowed.
     [[nodiscard]] Integer stepsOfTheSolver() const { return stepCount; }
 
@@ -41,6 +44,10 @@ private:
     // A rule, and the values that the box allows to the variables its condition bears on.
     using Question = std::pair<RuleIndex, std::vector<AllowedValues>>;
 
+    [[nodiscard]] std::size_t questionsRemembered() const { return answers.size() + questionsBeyondTheSolver.size(); }
+
+    // Nothing when the values that the box allows are too many for that.
+    [[nodiscard]] std::optional<bool> answerByCalculation(const ValuationBox& box, RuleIndex rule) const;
     bool askTheSolver(const ValuationBox& box, RuleIndex rule);
     void makeRoomFor(const Question& question);
     [[nodiscard]] Question questionAbout(const ValuationBox& box, RuleIndex rule);

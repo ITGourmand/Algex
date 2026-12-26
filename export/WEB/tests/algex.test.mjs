@@ -141,6 +141,15 @@ suite('Pattern', () => {
         assert.throws(() => Pattern.compile(new Rule('A', 'a{n}'), 'n > 1'), TypeError);
     });
 
+    test('reads words of every length, and short ones after long ones', () => {
+        const pattern = Pattern.compile('é{n}a{n}');
+        for (const length of [0, 1, 7, 10_000, 11_000, 20_000, 30_000, 8_000_000, 1, 0]) {
+            const word = 'é'.repeat(length) + 'a'.repeat(length);
+            assert.ok(pattern.accepts(word) && pattern.accepts(utf8.encode(word)));
+            assert.ok(!pattern.accepts(`${word}a`) && !pattern.accepts(utf8.encode(`é${word}`)));
+        }
+    });
+
     test('refuses what is not text', () => {
         const pattern = Pattern.compile('.*');
         for (const word of ['a\uD800b', 'a\uDE00', Uint8Array.of(97, 255)]) {
@@ -179,9 +188,9 @@ suite('Pattern', () => {
     });
 
     test('throws the exceptions of the C++ library', () => {
-        const variables = Array.from({ length: 300 }, (_, number) => `v${number}`);
-        const beyondTheSolver = Pattern.compile(variables.map((name, number) => `${'ab'[number % 2]}{${name}}`).join(''), variables.map((name) => `${name} != 3`).join(' and '));
-        assert.throws(() => beyondTheSolver.accepts('ab'), SolverLimitExceeded);
+        const variables = Array.from({ length: 200 }, (_, number) => `v${number}`);
+        const beyondTheSolver = Pattern.compile(variables.map((name) => `(){${name}}`).join(''), `${variables.join(' + ')} == 7`);
+        assert.throws(() => beyondTheSolver.accepts(''), SolverLimitExceeded);
         assert.throws(() => Pattern.compile('a{n}', 'n == 9223372036854775807').generate(1), WordsOutOfReach);
         assert.throws(() => Pattern.compile('a{n}b{9223372036854775807*n}').accepts('aabb'), RangeError);
         assert.ok(new TooManyReadings() instanceof Error);

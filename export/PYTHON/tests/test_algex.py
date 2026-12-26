@@ -163,10 +163,10 @@ class PatternTests(unittest.TestCase):
         self.assertIn("Word = a{n} where", pattern._show())
 
     def test_raises_the_exceptions_of_the_cpp_library(self) -> None:
-        variables = [f"v{number}" for number in range(300)]
-        beyond_the_solver = Pattern.compile("".join(f"{'ab'[number % 2]}{{{name}}}" for number, name in enumerate(variables)), " and ".join(f"{name} != 3" for name in variables))
+        variables = [f"v{number}" for number in range(200)]
+        beyond_the_solver = Pattern.compile("".join(f"(){{{name}}}" for name in variables), f"{' + '.join(variables)} == 7")
         with self.assertRaises(algex.SolverLimitExceeded):
-            beyond_the_solver.accepts("ab")
+            beyond_the_solver.accepts("")
         with self.assertRaises(algex.WordsOutOfReach):
             Pattern.compile("a{n}", "n == 9223372036854775807").generate(1)
         with self.assertRaises(OverflowError):
@@ -175,8 +175,8 @@ class PatternTests(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "emscripten", "Pyodide has no threads")
     def test_lets_other_threads_go_on_while_it_reads(self) -> None:
-        pattern = Pattern.compile(Rule("E", r"<E>\+<E>|1"))
-        word = "1" + "+1" * 700
+        pattern = Pattern.compile(Rule("S", r"\(<S>\)<S>|()"))
+        word = "(())()" * 300_000
         moments: list[float] = []
         is_read = threading.Event()
 

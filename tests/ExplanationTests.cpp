@@ -14,7 +14,7 @@
 #include <vector>
 
 // What explain says: the text for examples worked out by hand; then, on random rules, that a way to read a word can be
-// checked against the equations of docs/semantics.md by a program that trusts nothing else, and that a word stops where no
+// checked against the equations of docs/engine.md by a program that trusts nothing else, and that a word stops where no
 // word of the language goes on.
 
 using namespace Algex;
@@ -178,6 +178,16 @@ TEST_CASE(explanationStopsAsSoonAsAConditionCannotHold)
         "    the pattern with n = 2 expects the end of the word\n");
 }
 
+// No word goes through this rule, and the reader leaves it out. The explanation goes through it to say why.
+TEST_CASE(explanationTellsOfAConditionThatNeverHolds)
+{
+    expectExplanation({{"S", "<A>|b"}, {"A", "ac*d", "1 > 2"}}, "acd",
+        "refused at column 4: the word cannot end here\n"
+        "    acd\n"
+        "       ^\n"
+        "    A read \"acd\": 1 > 2 does not hold\n");
+}
+
 TEST_CASE(explanationTellsWhatWasExpected)
 {
     expectExplanation({{"ABC", "a{n}b{n}c{n}"}}, "aabbbcc",
@@ -280,12 +290,22 @@ TEST_CASE(explanationOfAWordThatTakesTooManyReadingsIsCutShort)
     expectTrue(describe(refused, encodeUtf8(word + U"c"), kernel, onlyRule).ends_with("^\n    the word is too long, or can be read in too many ways, for more to be said\n"), "the place is shown");
 }
 
+// The readings are few, and each end of the rule sends all of them on.
+TEST_CASE(explanationOfAWordThatIsReadInTooManyWaysIsCutShort)
+{
+    const KernelPattern kernel = kernelOf({{"S", "<S><S>|a"}});
+    const auto explanationInFewSteps = [&](std::size_t letters) { return explanationOf(std::u32string(letters, U'a'), kernel, kernel.startRule, {.mostReadingsSentOn = 10'000}); };
+    expectTrue(explanationInFewSteps(100).isCutShort && explanationInFewSteps(100).isAccepted, "a hundred letters are cut in some two hundred thousand ways");
+    expectTrue(!explanationInFewSteps(10).isCutShort && explanationInFewSteps(10).way.size() == 19, "ten letters, and the nine rules that put them together");
+}
+
 // The condition is beyond the solver as long as m is not known.
 TEST_CASE(explanationDoesWithoutTheAnswersThatAreBeyondTheSolver)
 {
     const TestedRules rules{"a{n}b{m}", "n % 6 == m % 7 + 5 or n % 5 == m % 4 + 4 or n % 9 == m % 8 + 8"};
     expectExplanation(rules, "aaaaabbbbbbb", "accepted\n    the pattern \"aaaaabbbbbbb\" with n = 5, m = 7\n");
-    expectTrue(compiled(rules).explain("aabb").contains("read \"aabb\" with n = 2, m = 2: n % 6 == m % 7 + 5 or"), "a condition that does not hold");
+    expectTrue(compiled(rules).explain("aaaaab").contains("read \"aaaaab\" with n = 5, m = 1: n % 6 == m % 7 + 5 or"), "a condition that does not hold");
+    expectTrue(compiled(rules).explain("aab").contains("with n = 2, m >= 1: n % 6 == m % 7 + 5 or"), "a condition that a calculation tells cannot hold, whatever m is");
     expectExplanation({"a{n}(){q}", "q % 97 == 5 and q % 89 == 7 and q % 83 == 11"}, "aaa", "accepted\n    the pattern \"aaa\" with n = 3\n");
 }
 

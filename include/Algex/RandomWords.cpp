@@ -20,7 +20,7 @@ namespace Algex {
 
 namespace {
 
-// Writes words from left to right as the equations of docs/semantics.md make them. When it comes to a rule, it chooses
+// Writes words from left to right as the equations of docs/engine.md make them. When it comes to a rule, it chooses
 // a way through it, one branch for each alternative, then the turns of the repetitions on that way, so that the
 // condition holds; the way is then written, part after part. Past some number of rules the word has to end: from there
 // on a rule takes the fewest turns, and a way that calls rules of a lower rank only.

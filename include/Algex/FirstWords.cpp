@@ -37,7 +37,7 @@ const WordsByValuations* wordsWithLength(std::size_t length, const WordsByLength
 }
 
 // Fills, by increasing length, the table "the first words of this length that the expression matches": the equations of
-// docs/semantics.md, applied to lists of words. The table of one length is the least fixed point of these equations.
+// docs/engine.md, applied to lists of words. The table of one length is the least fixed point of these equations.
 class FirstWordsOfARule {
 public:
     FirstWordsOfARule(const KernelPattern& kernelPattern, std::size_t wordCountAsked, std::size_t mostStepsAllowed)

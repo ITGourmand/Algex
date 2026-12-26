@@ -30,6 +30,8 @@ public:
     [[nodiscard]] bool isEmpty() const { return readings.empty(); }
     [[nodiscard]] std::size_t size() const { return readings.size(); }
     [[nodiscard]] std::size_t byteCount() const { return readings.size() * sizeof(Reading) + counts.size() * sizeof(AllowedValues) + slots.size() * sizeof(Slot); }
+    // With the room that is kept for others.
+    [[nodiscard]] std::size_t byteCapacity() const { return readings.capacity() * sizeof(Reading) + counts.capacity() * sizeof(AllowedValues) + slots.size() * sizeof(Slot); }
     [[nodiscard]] const Reading& operator[](std::size_t index) const { return readings[index]; }
     [[nodiscard]] std::span<const AllowedValues> countsOf(std::size_t index) const
     {
@@ -37,13 +39,16 @@ public:
         return std::span(counts).subspan(readings[index].firstCount, end - readings[index].firstCount);
     }
 
-    // Nothing changes when the reading is there already.
-    void add(CallIndex call, PlaceIndex place, std::span<const AllowedValues> itsCounts);
+    // Nothing changes when the reading is there already. The answer tells whether it is new.
+    bool add(CallIndex call, PlaceIndex place, std::span<const AllowedValues> itsCounts);
 
     // The same, for readings that nobody follows yet. When the last one that came to this place differs from this one by
-    // the values of one count, with no value between them, it takes the values of both. After a{n}, the readings that
-    // stand in [ab]* are then one, where n is any number up to the last a.
+    // the values of one count, with no value between them, it takes the values of both, and so does one that holds the
+    // other. After a{n}, the readings that stand in [ab]* are then one, where n is any number up to the last a.
     void addToTheLastOneOfItsPlace(CallIndex call, PlaceIndex place, std::span<const AllowedValues> itsCounts);
+
+    // The same for all the readings, whatever the order in which they came. Which one is which changes.
+    void joinThoseOfEachPlace();
 
 private:
     // Where a reading is found again: by all that it is or, for the last one that came to its place, by this place. A slot
@@ -74,6 +79,7 @@ private:
         }
     }
     void takeTwiceAsManySlots();
+    void joinThoseThatDifferBy(std::size_t count);
     bool widen(std::uint32_t reading, std::span<const AllowedValues> otherCounts);
 
     std::vector<Reading> readings;

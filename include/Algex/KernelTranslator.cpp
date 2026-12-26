@@ -52,6 +52,7 @@ struct RuleInTranslation {
     std::vector<VariableMention> mentionsInConditions;
     std::vector<ComputedCount> computedCounts;
     std::vector<ConditionIndex> generatedConditions;
+    std::vector<Remainder> remainders;
     std::vector<ExpressionIndex> repetitionsOfTheEmptyWord;
     // The rule that each name leads to when the expression writes it between < and >.
     std::map<std::string_view, RuleIndex> callableRuleOfName;
@@ -188,6 +189,7 @@ private:
         rule.body = body;
         rule.condition = condition;
         rule.variableNames = currentRule.variableNames;
+        rule.remainders = currentRule.remainders;
     }
 
     // Between < and >, a name must lead to one rule: the first rule that bears a name answers to it, and a second one
@@ -630,10 +632,12 @@ private:
     // The quotient is a variable too, or the difference of two when the dividend can be negative.
     std::optional<LinearExpression> remainderAsAVariable(const LinearExpression& dividend, Integer divisor, SourceSpan span)
     {
-        LinearExpression remainder = LinearExpression::ofVariable(addVariableBoundToTheEmptyWord());
-        std::optional<LinearExpression> quotient = LinearExpression::ofVariable(addVariableBoundToTheEmptyWord());
+        Remainder definition{.variable = addVariableBoundToTheEmptyWord(), .dividend = dividend, .divisor = divisor, .quotient = {addVariableBoundToTheEmptyWord()}};
+        const LinearExpression remainder = LinearExpression::ofVariable(definition.variable);
+        std::optional<LinearExpression> quotient = LinearExpression::ofVariable(definition.quotient.front());
         if (canBeNegative(dividend)) {
-            quotient = differenceOf(*quotient, LinearExpression::ofVariable(addVariableBoundToTheEmptyWord()));
+            definition.quotient.push_back(addVariableBoundToTheEmptyWord());
+            quotient = differenceOf(*quotient, LinearExpression::ofVariable(definition.quotient.back()));
         }
         const std::optional<LinearExpression> divisorTimesQuotient = productOf(*quotient, divisor);
         const std::optional<LinearExpression> withoutQuotient = divisorTimesQuotient ? differenceOf(dividend, *divisorTimesQuotient) : std::nullopt;
@@ -646,6 +650,7 @@ private:
         addGeneratedBound(mustBeZero);
         addGeneratedBound(oppositeMustBeZero);
         addGeneratedBound(differenceOf(remainder, LinearExpression::ofConstant(divisor - 1)));
+        currentRule.remainders.push_back(std::move(definition));
         return remainder;
     }
 

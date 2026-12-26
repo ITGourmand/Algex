@@ -37,7 +37,7 @@ public:
     BlockJoiner(KernelPattern kernelPattern, BlocksToJoin whichBlocks)
         : pattern(std::move(kernelPattern))
         , blocksToJoin(whichBlocks)
-        , worthCounting(turnsWorthCounting(pattern))
+        , worthOf(turnsWorthCounting(pattern))
         , placesOfExpression(pattern.expressions.size(), 0)
     {
     }
@@ -126,11 +126,18 @@ private:
     [[nodiscard]] const CharacterSet* charactersOfTheBlock(ExpressionIndex expression) const
     {
         const BoundRepetition* repetition = std::get_if<BoundRepetition>(&pattern.expressions[expression]);
-        if (repetition == nullptr || worthCounting[expression] || (blocksToJoin == BlocksToJoin::CountedApart && !countsOnePlace[repetition->countVariable])) {
+        if (repetition == nullptr || !isCountedToTheEnd(expression) || (blocksToJoin == BlocksToJoin::CountedApart && !countsOnePlace[repetition->countVariable])) {
             return nullptr;
         }
         const OneCharacter* oneCharacter = std::get_if<OneCharacter>(&pattern.expressions[repetition->body]);
         return oneCharacter == nullptr ? nullptr : &oneCharacter->allowedCharacters;
+    }
+
+    // An explanation counts every turn. For an answer, turns that come back to the same few numbers are not counted.
+    [[nodiscard]] bool isCountedToTheEnd(ExpressionIndex repetition) const
+    {
+        const Integer mostPeriod = blocksToJoin == BlocksToJoin::EveryOne ? 100 : 1;
+        return !worthOf[repetition] || worthOf[repetition]->period > mostPeriod;
     }
 
     // ─── Their count ─────────────────────────────────────────────────────────
@@ -234,7 +241,7 @@ private:
 
     KernelPattern pattern;
     BlocksToJoin blocksToJoin;
-    std::vector<std::optional<Integer>> worthCounting;
+    std::vector<std::optional<WorthOfTurns>> worthOf;
     NeighboursOfConcatenation toJoin;
     // In the rule that holds it.
     std::vector<std::size_t> placesOfExpression;

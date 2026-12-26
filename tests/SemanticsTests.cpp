@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-// What each construction means, on words worked out by hand (docs/semantics.md). Every answer is asked twice: to the
+// What each construction means, on words worked out by hand (docs/engine.md). Every answer is asked twice: to the
 // reader, through Pattern::accepts, and to the reference recognizer.
 
 using namespace Algex;
@@ -84,6 +84,12 @@ TEST_CASE(recognizerKeepsOneValuePerVariableInsideARule)
     expectRefused("(a{n}b){1,3}c{n}", {"", "ababababc", "abaabc", "abcc"});
     expectAccepted("(a{n}|b{n}x)c{n}", {"", "aacc", "bbxcc", "x"});
     expectRefused("(a{n}|b{n}x)c{n}", {"aac", "bbxc", "bx"});
+    expectAccepted({"a{n}b|a{n}c{n}", "n >= 2"}, {"aab", "aacc"});
+    expectRefused({"a{n}b|a{n}c{n}", "n >= 2"}, {"ab", "ac", "aac"});
+
+    const TestedRules rowsOfOneSize{{"Table", "(<Cell>{c}<Last>){3}"}, {"Cell", R"(\w+,)"}, {"Last", R"(\w+\n)"}};
+    expectAccepted(rowsOfOneSize, {"a,b,c\nd,e,f\ng,h,i\n", "a,b\nc,d\ne,f\n", "a\nb\nc\n"});
+    expectRefused(rowsOfOneSize, {"a,b\nc\ne,f\n", "a,b\nc,d\n"});
 }
 
 TEST_CASE(recognizerLeavesAVariableFreeOnAPathThatDoesNotBindIt)

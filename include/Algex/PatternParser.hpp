@@ -14,7 +14,7 @@ namespace Algex {
 // Deeper rules are refused, so that reading and translating one never exhausts the stack.
 inline constexpr std::size_t maximumNestingOfARule = 256;
 
-// Reads the name, the expression and the condition of each rule; the grammar is in docs/syntax.md.
+// Reads the name, the expression and the condition of each rule; the grammar is in docs/guide.md.
 // The first rule is the one that is compiled, and there is at least one. When texts hold mistakes, answers the first
 // mistake of each of them.
 [[nodiscard]] std::expected<PatternSyntax, std::vector<Diagnostic>> parseRules(std::span<const RuleSource> rules);

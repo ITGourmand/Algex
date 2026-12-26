@@ -57,6 +57,21 @@ TEST_CASE(readingsThatFollowEachOtherAreOne)
     expectTrue(readings.size() == 1 && countsOf(readings, 0) == Counts{atLeast(3), exactly(1)}, "and a range without end");
 }
 
+TEST_CASE(readingThatHoldsAnotherStandsForBoth)
+{
+    Readings readings;
+    readings.addToTheLastOneOfItsPlace(0, 7, Counts{atLeast(1), {0, 16}});
+    readings.addToTheLastOneOfItsPlace(0, 7, Counts{atLeast(2), {3, 9}});
+    expectTrue(readings.size() == 1 && countsOf(readings, 0) == Counts{atLeast(1), {0, 16}}, "one that is held adds nothing");
+    readings.addToTheLastOneOfItsPlace(0, 7, Counts{atLeast(0), {0, 17}});
+    expectTrue(readings.size() == 1 && countsOf(readings, 0) == Counts{atLeast(0), {0, 17}}, "one that holds the other takes its place");
+    readings.addToTheLastOneOfItsPlace(0, 7, Counts{atLeast(1), {0, 18}});
+    expectEqual(readings.size(), std::size_t{2});
+    readings.addToTheLastOneOfItsPlace(0, 7, Counts{atLeast(5), {0, 5}});
+    readings.joinThoseOfEachPlace();
+    expectEqual(readings.size(), std::size_t{2});
+}
+
 TEST_CASE(readingsStayApartWhenPuttingThemTogetherWouldAddAValue)
 {
     Readings readings;
@@ -68,6 +83,32 @@ TEST_CASE(readingsStayApartWhenPuttingThemTogetherWouldAddAValue)
     expectEqual(readings.size(), std::size_t{5});
     readings.addToTheLastOneOfItsPlace(0, 7, Counts{exactly(4), exactly(3)});
     expectTrue(readings.size() == 5 && countsOf(readings, 2) == Counts{exactly(4), {2, 3}}, "the last one of the place takes the value that follows its own");
+}
+
+TEST_CASE(readingsThatFollowEachOtherAreJoinedWhateverTheirOrder)
+{
+    Readings readings;
+    for (const Integer value : {0, 50, 1, 51, 3, 53, 2, 52}) {
+        readings.addToTheLastOneOfItsPlace(0, 7, Counts{exactly(1), exactly(value)});
+        readings.addToTheLastOneOfItsPlace(0, 8, Counts{exactly(value), exactly(value % 2)});
+        readings.addToTheLastOneOfItsPlace(1, 7, Counts{exactly(value)});
+    }
+    readings.addToTheLastOneOfItsPlace(2, 7, Counts{});
+    readings.joinThoseOfEachPlace();
+    std::set<std::tuple<CallIndex, PlaceIndex, Counts>> found;
+    for (std::size_t index = 0; index < readings.size(); ++index) {
+        found.insert({readings[index].call, readings[index].place, countsOf(readings, index)});
+    }
+    const std::set<std::tuple<CallIndex, PlaceIndex, Counts>> expected{
+        {0, 7, {exactly(1), {0, 3}}}, {0, 7, {exactly(1), {50, 53}}},
+        {0, 8, {exactly(0), exactly(0)}}, {0, 8, {exactly(1), exactly(1)}}, {0, 8, {exactly(2), exactly(0)}}, {0, 8, {exactly(3), exactly(1)}},
+        {0, 8, {exactly(50), exactly(0)}}, {0, 8, {exactly(51), exactly(1)}}, {0, 8, {exactly(52), exactly(0)}}, {0, 8, {exactly(53), exactly(1)}},
+        {1, 7, {{0, 3}}}, {1, 7, {{50, 53}}},
+        {2, 7, {}},
+    };
+    expectTrue(found == expected && readings.size() == expected.size(), "two ranges for one count, and none where the other count changes too");
+    readings.add(1, 7, Counts{{0, 3}});
+    expectEqual(readings.size(), expected.size());
 }
 
 // Whatever is put together, and however many times the slots are taken again, the readings stand for the valuations that
@@ -90,6 +131,9 @@ TEST_CASE(readingsStandForWhatWasAdded)
                 readings.add(call, place, Counts{exactly(first), exactly(second)});
             } else {
                 readings.addToTheLastOneOfItsPlace(call, place, Counts{exactly(first), exactly(second)});
+            }
+            if (random.oneTimeIn(50)) {
+                readings.joinThoseOfEachPlace();
             }
         }
         std::set<Valuation> found;

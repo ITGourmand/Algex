@@ -34,6 +34,12 @@ using Integer = std::int64_t;
     return product;
 }
 
+// The greatest number that does not exceed the dividend once it is multiplied by the divisor, whatever its sign.
+[[nodiscard]] constexpr Integer flooredQuotient(Integer dividend, Integer positiveDivisor)
+{
+    return dividend / positiveDivisor - (dividend % positiveDivisor < 0 ? 1 : 0);
+}
+
 // The remainder that lies between 0 and the divisor, whatever the sign of the dividend.
 [[nodiscard]] constexpr Integer flooredRemainder(Integer dividend, Integer positiveDivisor)
 {

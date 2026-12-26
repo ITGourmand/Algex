@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-// Algex for Python: the classes of the C++ library, under the same names (docs/bindings.md).
+// Algex for Python: the classes of the C++ library, under the same names (docs/guide.md, section 6).
 
 namespace nb = nanobind;
 using namespace nb::literals;

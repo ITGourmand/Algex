@@ -64,8 +64,8 @@ TEST_CASE(kernelBuiltByHandIsWellFormedAndRecognizesItsWords)
     expectTrue(wellFormednessViolations(pattern).empty(), "no violation");
     expectEqual(describeKernelPattern(pattern), "AB = a{n}b{m} where n - m <= 0\n");
     const ReadingSteps steps = readingStepsOf(pattern, 0);
-    expectTrue(isAWord(U"abb", steps) && isAWord(U"", steps) && isAWord(U"b", steps), "words with at least as many b");
-    expectTrue(!isAWord(U"aab", steps) && !isAWord(U"ba", steps), "the other words");
+    expectTrue(WordReader(steps).accepts(U"abb") && WordReader(steps).accepts(U"") && WordReader(steps).accepts(U"b"), "words with at least as many b");
+    expectTrue(!WordReader(steps).accepts(U"aab") && !WordReader(steps).accepts(U"ba"), "the other words");
 }
 
 TEST_CASE(kernelCheckRefusesReferencesThatDoNotPointBackwards)

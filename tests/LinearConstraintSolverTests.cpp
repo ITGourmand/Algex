@@ -303,7 +303,7 @@ TEST_CASE(conditionAnswersTellWhatIsBeyondTheSolver)
     }
     const KernelPattern large = kernelOf({"a{n}b{m}", "n + m >= 0"});
     ConditionAnswers answersThatLeaveTheRange(large);
-    expectTrue(!answersThatLeaveTheRange.answerWithinReach({exactly(9223372036854775807), exactly(2)}, 0).has_value(), "a sum that leaves the range is no answer either");
+    expectTrue(!answersThatLeaveTheRange.answerWithinReach({exactly(9223372036854775806), exactly(9223372036854775806)}, 0).has_value(), "a sum that leaves the range is no answer either");
 }
 
 // ─── Against the enumeration of every valuation ──────────────────────────────
@@ -335,4 +335,56 @@ TEST_CASE(solverAgreesWithTheEnumerationOnRandomConditions)
         expectTrue(actual == expected, std::format("trial {}: the solver says {} for {}", trial, actual, describeKernelPattern(pattern)));
     }
     expectTrue(satisfiableCount > 300 && satisfiableCount < 1200, std::format("the trials mix both answers ({} satisfiable)", satisfiableCount));
+}
+
+// ─── Answers without elimination ─────────────────────────────────────────────
+
+TEST_CASE(extremeValuesAnswerAsTheSolverDoes)
+{
+    constexpr const char* comparators[] = {"<", "<=", ">", ">=", "==", "!="};
+    RepeatableRandom random(26122026);
+    int answeredCount = 0;
+    int exactCount = 0;
+    int singleCount = 0;
+    for (int trial = 0; trial < 2000; ++trial) {
+        std::string condition;
+        int partCount = 0;
+        for (int comparison = 0, comparisonCount = random.between(1, 4); comparison < comparisonCount; ++comparison) {
+            const char* const comparator = comparators[random.below(6)];
+            // The kernel writes an equality with two comparisons.
+            partCount += comparator[1] == '=' && comparator[0] != '<' && comparator[0] != '>' ? 2 : 1;
+            condition += comparison == 0 ? "" : random.oneTimeIn(2) ? " and " : " or ";
+            condition += std::format("{}({}*n - {}*m + {} {} 0)", random.oneTimeIn(4) ? "not " : "", random.between(0, 3), random.between(0, 3), random.between(0, 12), comparator);
+        }
+        const KernelPattern kernel = PatternTesting::kernelOf({"a{n}b{m}", condition});
+        const KernelPattern opposite = PatternTesting::kernelOf({"a{n}b{m}", "not (" + condition + ")"});
+        ValuationBox box(2);
+        for (AllowedValues& values : box) {
+            const Integer least = random.between(0, 10);
+            values = random.oneTimeIn(2) ? AllowedValues::exactly(least) : random.oneTimeIn(2) ? AllowedValues::atLeast(least) : AllowedValues{least, least + random.between(0, 5)};
+        }
+        const TruthOfACondition truth = truthByTheExtremeValues(kernel, kernel.rules.front().condition, box);
+        const bool isExact = box[0].isExact() && box[1].isExact();
+        answeredCount += truth.holdsSomewhere && truth.failsSomewhere ? 1 : 0;
+        exactCount += isExact ? 1 : 0;
+        singleCount += partCount == 1 && !isExact ? 1 : 0;
+        expectTrue((truth.holdsSomewhere && truth.failsSomewhere) || (partCount > 1 && !isExact), std::format("{} is a calculation when it is one comparison, or once n and m are known", condition));
+        expectTrue(!truth.holdsSomewhere || *truth.holdsSomewhere == conditionHasSolution(kernel, kernel.rules.front().condition, box), std::format("the extreme values and the solver do not agree on {}", condition));
+        expectTrue(!truth.failsSomewhere || *truth.failsSomewhere == conditionHasSolution(opposite, opposite.rules.front().condition, box), std::format("the extreme values and the solver do not agree on the opposite of {}", condition));
+    }
+    expectTrue(exactCount > 300 && singleCount > 100 && answeredCount > exactCount + singleCount + 200, std::format("{} answers, {} for numbers that are known and {} for one comparison", answeredCount, exactCount, singleCount));
+}
+
+TEST_CASE(extremeValuesSayNothingBeyondTheIntegers)
+{
+    const KernelPattern kernel = PatternTesting::kernelOf({"a{n}b{m}", "4*n - 4*m > 0"});
+    constexpr Integer great = Integer{1} << 62;
+    const auto truthFor = [&](AllowedValues n, AllowedValues m) { return truthByTheExtremeValues(kernel, kernel.rules.front().condition, ValuationBox{n, m}); };
+    constexpr TruthOfACondition everywhere{.holdsSomewhere = true, .failsSomewhere = false};
+    constexpr TruthOfACondition nowhere{.holdsSomewhere = false, .failsSomewhere = true};
+    constexpr TruthOfACondition inPlaces{.holdsSomewhere = true, .failsSomewhere = true};
+    expectTrue(truthFor(AllowedValues::exactly(great), AllowedValues::exactly(0)) == TruthOfACondition{}, "four times this number is out of range");
+    expectTrue(truthFor(AllowedValues::exactly(5), AllowedValues::exactly(4)) == everywhere && truthFor(AllowedValues::atLeast(5), AllowedValues::exactly(4)) == everywhere, "any number from five on is more than four");
+    expectTrue(truthFor(AllowedValues::exactly(4), AllowedValues::atLeast(4)) == nowhere && truthFor(AllowedValues::atLeast(4), AllowedValues::exactly(4)) == inPlaces, "four is not more than four, and a greater number would be");
+    expectTrue(truthFor(AllowedValues{0, 9}, AllowedValues::atLeast(9)) == nowhere && truthFor(AllowedValues{0, 9}, AllowedValues::atLeast(8)) == inPlaces, "nine may be more than eight and no more");
 }

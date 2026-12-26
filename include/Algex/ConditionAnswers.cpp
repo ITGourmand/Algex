@@ -1,5 +1,7 @@
 #include "Algex/ConditionAnswers.hpp"
 
+#include "Algex/KnownRemainders.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <stdexcept>
@@ -15,12 +17,8 @@ ConditionAnswers::ConditionAnswers(const KernelPattern& kernelPattern, Integer m
 
 bool ConditionAnswers::conditionHoldsSomewhereIn(const ValuationBox& box, RuleIndex rule)
 {
-    if (isConditionWithoutRequirement(pattern, pattern.rules[rule].condition)) {
-        return true;
-    }
-    const bool isACalculation = std::ranges::all_of(variablesInTheConditionOf(rule), [&](VariableIndex variable) { return box[variable].isExact(); });
-    if (isACalculation) {
-        return askTheSolver(box, rule);
+    if (const std::optional<bool> answer = answerByCalculation(box, rule)) {
+        return *answer;
     }
     const Question question = questionAbout(box, rule);
     const auto known = answers.find(question);
@@ -62,6 +60,15 @@ bool ConditionAnswers::mayHoldWith(AllowedValues values, VariableIndex variable,
     return answerWithinReach(box, rule).value_or(true);
 }
 
+std::optional<bool> ConditionAnswers::answerByCalculation(const ValuationBox& box, RuleIndex rule) const
+{
+    const KernelRule& asked = pattern.rules[rule];
+    if (asked.remainders.empty()) {
+        return truthByTheExtremeValues(pattern, asked.condition, box).holdsSomewhere;
+    }
+    return truthByTheExtremeValues(pattern, asked.condition, withTheKnownRemainders(box, asked)).holdsSomewhere;
+}
+
 bool ConditionAnswers::askTheSolver(const ValuationBox& box, RuleIndex rule)
 {
     const AnswerOfTheSolver answer = answerOfTheSolver(pattern, pattern.rules[rule].condition, box, maximumStepsOfOne);
@@ -74,7 +81,7 @@ void ConditionAnswers::makeRoomFor(const Question& question)
 {
     constexpr std::size_t mostQuestions = 100'000;
     constexpr std::size_t mostValues = 1'000'000;
-    if (answers.size() + questionsBeyondTheSolver.size() >= mostQuestions || valuesRemembered >= mostValues) {
+    if (questionsRemembered() >= mostQuestions || valuesRemembered >= mostValues) {
         answers.clear();
         questionsBeyondTheSolver.clear();
         valuesRemembered = 0;

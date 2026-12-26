@@ -28,16 +28,12 @@ constexpr std::optional<LeadByte> leadByteOfSeveral(unsigned char byte)
 
 }
 
-std::optional<DecodedCharacter> decodeUtf8CharacterAt(std::string_view text, std::size_t byteOffset)
+std::optional<DecodedCharacter> decodeLongUtf8CharacterAt(std::string_view text, std::size_t byteOffset)
 {
     if (byteOffset >= text.size()) {
         return std::nullopt;
     }
-    const unsigned char firstByte = static_cast<unsigned char>(text[byteOffset]);
-    if (firstByte < 0x80) {
-        return DecodedCharacter{firstByte, 1};
-    }
-    const std::optional<LeadByte> lead = leadByteOfSeveral(firstByte);
+    const std::optional<LeadByte> lead = leadByteOfSeveral(static_cast<unsigned char>(text[byteOffset]));
     if (!lead || text.size() - byteOffset < lead->byteCount) {
         return std::nullopt;
     }

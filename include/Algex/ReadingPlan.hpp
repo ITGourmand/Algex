@@ -5,6 +5,7 @@
 #include "Algex/Integer.hpp"
 #include "Algex/Kernel.hpp"
 #include "Algex/LinearConstraintSolver.hpp"
+#include "Algex/TurnsWorthCounting.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -36,11 +37,19 @@ enum class WayToReadTurns : unsigned char {
 };
 
 struct TurnsOfRepetition {
-    // From this number on, the rule does not tell one number of turns from another. Nothing when it always does.
-    std::optional<Integer> worthCounting;
+    // Which numbers of turns the rule tells apart. Nothing when it tells all of them.
+    std::optional<WorthOfTurns> worth;
     // No condition holds with more.
     Integer most = AllowedValues::withoutLimit;
     WayToReadTurns way = WayToReadTurns::Counted;
+
+    [[nodiscard]] bool areNotWorthCounting() const { return worth == WorthOfTurns(); }
+    // When they are read turn by turn: the greatest number of turns that has a place of its own, and whether one turn more
+    // leads from there to the place of a number that it is worth.
+    [[nodiscard]] Integer lastWithAPlace() const;
+    [[nodiscard]] bool goRound() const { return worth && most >= worth->from; }
+    // What a reading at the place of this number of turns knows of the turns.
+    [[nodiscard]] AllowedValues worthOfThePlaceOf(Integer turns) const;
 };
 
 using CountIndex = std::uint32_t;
@@ -55,8 +64,14 @@ struct CountsOfRule {
     std::vector<CountedVariable> variables;
     // With the first one, which counts the turns, when a repetition is read in that way.
     CountIndex countCount = 0;
-    // The steps themselves ensure some conditions: n < 8 where the eighth turn is a place without a way out.
-    bool conditionIsToBeChecked = false;
+    // Of the condition. The steps themselves ensure some others: n < 8 where the eighth turn is a place without a way out.
+    std::vector<ConditionIndex> partsToCheck;
+    // The condition then says nothing of a reading that counted nothing, or that had it checked already.
+    bool conditionIsKnownToHoldForSomeValues = false;
+
+    [[nodiscard]] bool conditionIsToBeChecked() const { return !partsToCheck.empty(); }
+    // Before going on, a reading has the condition checked or forgets its counts.
+    [[nodiscard]] bool somethingIsToBeDoneAtTheEnd() const { return conditionIsToBeChecked() || countCount > 0; }
 };
 
 // Which rules are called and which ones are written in the place of each call, how each repetition is read, and what
@@ -69,6 +84,8 @@ public:
     ReadingPlan(const KernelPattern& kernelPattern, RuleIndex startRule, ReadingPurpose purposeOfTheReading);
 
     [[nodiscard]] bool isCalled(RuleIndex rule) const { return ruleIsCalled[rule]; }
+    // Of a rule that is written in the place of a call.
+    [[nodiscard]] std::uint64_t mostStepsOfACopy() const { return mostStepsOfTheCopiesOfOne; }
     [[nodiscard]] const TurnsOfRepetition& turnsOfRepetition(ExpressionIndex repetition) const { return turnsOf[repetition]; }
     [[nodiscard]] const CountsOfRule& countsOfRule(RuleIndex rule) const { return countsOf[rule]; }
     // Nothing when no count is needed for the variable.
@@ -76,8 +93,12 @@ public:
     // Whether the expression holds a repetition whose turns are kept in a count, in the rule that it belongs to.
     [[nodiscard]] bool countsSomething(ExpressionIndex expression) const { return expressionCounts[expression]; }
 
-    // Whether the repetition may end after these turns, as far as they alone decide the condition of the rule.
-    [[nodiscard]] bool mayStopAfter(AllowedValues turns, ExpressionIndex repetition, RuleIndex rule);
+    // Not when the solver finds that the condition of the rule never holds.
+    [[nodiscard]] bool mayMatch(RuleIndex rule) { return someValuesSatisfyTheConditionOf(rule).value_or(true); }
+
+    // Whether the repetition, which is read turn by turn, may end after the turns of one of its places. When the condition
+    // speaks of them alone, that is settled there, and they are not counted.
+    [[nodiscard]] bool mayStopAfter(Integer turns, ExpressionIndex repetition) const { return !settledTurnsOf[repetition] || (*settledTurnsOf[repetition])[static_cast<std::size_t>(turns)]; }
 
     // The set of an expression that matches one character and nothing else, however it is written.
     [[nodiscard]] std::optional<CharacterSet> onlyCharacterOf(ExpressionIndex expression) const;
@@ -87,6 +108,9 @@ public:
 
 private:
     [[nodiscard]] bool isReadAsWritten(RuleIndex rule) const { return purpose == ReadingPurpose::Explanation && !pattern.rules[rule].isGenerated; }
+
+    // Nothing when it is beyond the solver.
+    [[nodiscard]] std::optional<bool> someValuesSatisfyTheConditionOf(RuleIndex rule);
 
     void limitTheStepsWrittenTwice();
 
@@ -102,8 +126,8 @@ private:
     [[nodiscard]] bool conditionHoldsForTheEmptyWord(RuleIndex rule, const std::vector<ExpressionIndex>& expressions);
 
     void decideWhatIsCountedIn(RuleIndex rule, const std::vector<ExpressionIndex>& expressions);
-    [[nodiscard]] std::optional<ExpressionIndex> repetitionThatDecidesTheConditionOf(RuleIndex rule, const std::vector<ExpressionIndex>& expressions);
-    [[nodiscard]] bool everyAnswerIsWithinReach(ExpressionIndex repetition, RuleIndex rule);
+    [[nodiscard]] std::vector<ConditionIndex> partsThatNoRepetitionSettles(RuleIndex rule, const std::vector<ExpressionIndex>& expressions);
+    [[nodiscard]] std::optional<std::vector<bool>> turnsAllowedBy(const std::vector<ConditionIndex>& parts, ExpressionIndex repetition, RuleIndex rule) const;
 
     const KernelPattern& pattern;
     ReadingPurpose purpose;
@@ -122,7 +146,8 @@ private:
     std::vector<bool> ruleSurelyMatchesTheEmptyWord;
     std::vector<CountsOfRule> countsOf;
     std::vector<bool> expressionCounts;
-    std::vector<std::optional<ExpressionIndex>> repetitionThatDecides;
+    // For a repetition that is read turn by turn: which numbers of turns the condition allows, when it speaks of them alone.
+    std::vector<std::optional<std::vector<bool>>> settledTurnsOf;
 };
 
 }

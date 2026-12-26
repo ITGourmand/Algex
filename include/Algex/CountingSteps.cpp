@@ -11,9 +11,9 @@ bool take(const GoOn&, std::span<AllowedValues>)
     return true;
 }
 
-bool take(const BeginTurns& step, std::span<AllowedValues> counts)
+bool take(const SetCount& step, std::span<AllowedValues> counts)
 {
-    counts[step.turns] = step.noTurn;
+    counts[step.count] = step.value;
     return true;
 }
 
@@ -43,12 +43,6 @@ bool take(const LeaveTurns& step, std::span<AllowedValues> counts)
     counts[step.turns] = AllowedValues();
     counts[step.count] = count.value_or(AllowedValues());
     return count.has_value();
-}
-
-bool take(const SetCount& step, std::span<AllowedValues> counts)
-{
-    counts[step.count] = step.value;
-    return true;
 }
 
 ValuationBox valuationsIn(const ReadingSteps& steps, RuleIndex rule, std::span<const AllowedValues> countsOfTheRule)

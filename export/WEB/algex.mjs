@@ -1,4 +1,4 @@
-// Algex for JavaScript: the classes of the C++ library, under the same names (docs/bindings.md).
+// Algex for JavaScript: the classes of the C++ library, under the same names (docs/guide.md, section 6).
 
 import createLibrary from './_algex.mjs';
 
@@ -32,6 +32,7 @@ function answerOf(answerOrError) {
 
 const encoder = new TextEncoder();
 const byteThatNoUtf8Holds = 0xFF;
+const halfOfASurrogatePair = /\p{Surrogate}/u;
 
 function expectAString(text) {
     if (typeof text !== 'string') {
@@ -53,12 +54,29 @@ function joinedBy(byte, pieces) {
 // in the place of each one, as it refuses any text that is not UTF-8.
 function utf8Of(text) {
     expectAString(text);
-    const soundPieces = text.split(/\p{Surrogate}/u);
+    const soundPieces = text.split(halfOfASurrogatePair);
     return joinedBy(byteThatNoUtf8Holds, soundPieces.map((piece) => encoder.encode(piece)));
 }
 
 function utf8OfTheWord(word) {
     return word instanceof Uint8Array ? word : utf8Of(word);
+}
+
+let roomForAWord = library.viewOfTheRoom();
+
+// How many bytes the word takes in the room, where it is written, or -1 when it has to be given as an array.
+function byteCountInTheRoom(word) {
+    if (roomForAWord.length === 0) {
+        // The memory of the library has grown: it is elsewhere.
+        roomForAWord = library.viewOfTheRoom();
+    }
+    if (word instanceof Uint8Array && word.length <= roomForAWord.length) {
+        roomForAWord.set(word);
+        return word.length;
+    }
+    const mostBytesOfOneUnit = 3;
+    const fits = typeof word === 'string' && word.length * mostBytesOfOneUnit <= roomForAWord.length && !halfOfASurrogatePair.test(word);
+    return fits ? encoder.encodeInto(word, roomForAWord).written : -1;
 }
 
 // ─── Rules ───────────────────────────────────────────────────────────────────
@@ -188,7 +206,12 @@ export class Pattern {
     error() { return new Diagnostics(this.#compilation.error()); }
     warnings() { return new Diagnostics(this.#readyPattern().warnings()); }
 
-    accepts(word) { return answerOf(this.#readyPattern().accepts(utf8OfTheWord(word))); }
+    accepts(word) {
+        const pattern = this.#readyPattern();
+        const byteCount = byteCountInTheRoom(word);
+        return answerOf(byteCount >= 0 ? pattern.acceptsTheWordInTheRoom(byteCount) : pattern.accepts(utf8OfTheWord(word)));
+    }
+
     explain(word) { return answerOf(this.#readyPattern().explain(utf8OfTheWord(word))); }
     generate(exampleCount, seed = 0) { return answerOf(this.#readyPattern().generate(wholeNumber(exampleCount), wholeNumber(seed))); }
 

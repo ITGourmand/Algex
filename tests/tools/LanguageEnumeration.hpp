@@ -39,7 +39,7 @@ inline bool conditionHolds(const Algex::KernelPattern& pattern, Algex::Condition
         pattern.conditions[condition]);
 }
 
-// The equations of docs/semantics.md, applied as they are written: the languages of the rules start empty and grow
+// The equations of docs/engine.md, applied as they are written: the languages of the rules start empty and grow
 // until they are stable; every valuation with values up to maximumValue is tried, and the words longer than
 // maximumLength are dropped. Far too slow for anything but a second opinion on short words.
 class EquationsAppliedDirectly {

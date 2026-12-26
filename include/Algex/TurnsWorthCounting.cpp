@@ -1,42 +1,71 @@
 #include "Algex/TurnsWorthCounting.hpp"
 
+#include "Algex/ConditionParts.hpp"
+
 #include <algorithm>
 #include <cstddef>
+#include <numeric>
 #include <variant>
 
 namespace Algex {
 
 namespace {
 
-// The value from which a variable changes nothing any more, or nothing when there is none.
-using SettledFrom = std::optional<Integer>;
+// What a condition makes of the values of a variable: from some value on, one is worth the next one, or the one that comes
+// a period later. Nothing when all of them are told apart.
+using WorthOfValues = std::optional<WorthOfTurns>;
 
-SettledFrom fromWhereBothAreSettled(SettledFrom one, SettledFrom other)
+WorthOfValues worthForBoth(WorthOfValues one, WorthOfValues other)
 {
-    return one && other ? SettledFrom(std::max(*one, *other)) : std::nullopt;
+    if (!one || !other) {
+        return std::nullopt;
+    }
+    const std::optional<Integer> period = productWithoutOverflow(one->period / std::gcd(one->period, other->period), other->period);
+    return period ? WorthOfValues({std::max(one->from, other->from), *period}) : std::nullopt;
 }
 
 // coefficient × variable + constant <= 0  has one answer for the small values and the other one for all that follow:
 // the value where the second begins. When the two terms pull the same way there is one answer only.
-SettledFrom whereTheAnswerIsSettled(Integer coefficient, Integer constant)
+WorthOfValues worthForTheComparison(Integer coefficient, Integer constant)
 {
     const bool everyValueGetsOneAnswer = (coefficient < 0) == (constant <= 0);
     if (everyValueGetsOneAnswer) {
-        return 0;
+        return WorthOfTurns{};
     }
     const std::optional<Integer> valueWhereTheTermsMeet = differenceWithoutOverflow(0, constant / coefficient);
     const bool theSecondAnswerBeginsAfterIt = coefficient > 0 || constant % coefficient != 0;
-    return valueWhereTheTermsMeet ? sumWithoutOverflow(*valueWhereTheTermsMeet, theSecondAnswerBeginsAfterIt ? 1 : 0) : std::nullopt;
+    const std::optional<Integer> from = valueWhereTheTermsMeet ? sumWithoutOverflow(*valueWhereTheTermsMeet, theSecondAnswerBeginsAfterIt ? 1 : 0) : std::nullopt;
+    return from ? WorthOfValues({.from = *from}) : std::nullopt;
 }
 
-// A comparison of a variable with a number settles from some value on; a comparison of two variables never does.
-void readComparison(const LinearExpression& comparison, std::vector<SettledFrom>& settledFromOfVariable)
+// A comparison with a number gives one answer from some value on. One with another variable tells every value apart, but
+// for the definition of a remainder, which leaves the remainder as it is once the dividend grows by a multiple of the
+// divisor. That is of use for a variable alone: when several are asked about at once, a block keeps the number of its
+// turns for nothing, and the numbers that are worth each other do not follow each other.
+std::vector<WorthOfValues> worthOfTheValuesIn(const KernelPattern& pattern, const KernelRule& rule)
 {
-    const bool comparesOneVariableWithANumber = comparison.scaledVariables.size() == 1;
-    for (const ScaledVariable& scaled : comparison.scaledVariables) {
-        SettledFrom& settledFrom = settledFromOfVariable[scaled.variable];
-        settledFrom = comparesOneVariableWithANumber ? fromWhereBothAreSettled(settledFrom, whereTheAnswerIsSettled(scaled.coefficient, comparison.constant)) : std::nullopt;
+    std::vector<WorthOfValues> worthOf(rule.variableNames.size(), WorthOfTurns{});
+    const auto definesARemainder = [&](const LinearExpression& comparison) {
+        return std::ranges::any_of(rule.remainders, [&](const Remainder& remainder) { return std::ranges::contains(comparison.scaledVariables, remainder.quotient.front(), &ScaledVariable::variable); });
+    };
+    forEachComparisonIn(pattern, rule.condition, [&](const LinearExpression& comparison) {
+        if (definesARemainder(comparison)) {
+            return;
+        }
+        const bool comparesOneVariableWithANumber = comparison.scaledVariables.size() == 1;
+        for (const ScaledVariable& scaled : comparison.scaledVariables) {
+            worthOf[scaled.variable] = comparesOneVariableWithANumber ? worthForBoth(worthOf[scaled.variable], worthForTheComparison(scaled.coefficient, comparison.constant)) : std::nullopt;
+        }
+    });
+    const std::vector<bool> isAmongSeveral = partsOfTheConditionOf(rule, pattern).isAmongSeveral;
+    for (const Remainder& remainder : rule.remainders) {
+        for (const ScaledVariable& scaled : remainder.dividend.scaledVariables) {
+            const Integer sharedByBoth = std::gcd(remainder.divisor, flooredRemainder(scaled.coefficient, remainder.divisor));
+            const WorthOfValues period = isAmongSeveral[scaled.variable] ? std::nullopt : WorthOfValues({.period = remainder.divisor / sharedByBoth});
+            worthOf[scaled.variable] = worthForBoth(worthOf[scaled.variable], period);
+        }
     }
+    return worthOf;
 }
 
 // Where an expression stands in the pattern. A bound repetition belongs to one rule only.
@@ -77,14 +106,13 @@ std::vector<PlacesOfExpression> placesOfEachExpression(const KernelPattern& patt
 
 }
 
-std::vector<std::optional<Integer>> turnsWorthCounting(const KernelPattern& pattern)
+std::vector<std::optional<WorthOfTurns>> turnsWorthCounting(const KernelPattern& pattern)
 {
     const std::vector<PlacesOfExpression> placesOf = placesOfEachExpression(pattern);
-    std::vector<std::vector<SettledFrom>> settledFromOf;
+    std::vector<std::vector<WorthOfValues>> worthOf;
     std::vector<std::vector<unsigned int>> repetitionsCountedBy;
     for (const KernelRule& rule : pattern.rules) {
-        settledFromOf.emplace_back(rule.variableNames.size(), 0);
-        forEachComparisonIn(pattern, rule.condition, [&](const LinearExpression& comparison) { readComparison(comparison, settledFromOf.back()); });
+        worthOf.push_back(worthOfTheValuesIn(pattern, rule));
         repetitionsCountedBy.emplace_back(rule.variableNames.size(), 0);
     }
     const auto forEachBoundRepetition = [&](auto action) {
@@ -97,10 +125,10 @@ std::vector<std::optional<Integer>> turnsWorthCounting(const KernelPattern& patt
     };
     forEachBoundRepetition([&](ExpressionIndex, const PlacesOfExpression& places, VariableIndex variable) { repetitionsCountedBy[places.rule][variable] += places.count; });
 
-    std::vector<std::optional<Integer>> turnsOfRepetition(pattern.expressions.size());
+    std::vector<std::optional<WorthOfTurns>> turnsOfRepetition(pattern.expressions.size());
     forEachBoundRepetition([&](ExpressionIndex repetition, const PlacesOfExpression& places, VariableIndex variable) {
         if (repetitionsCountedBy[places.rule][variable] == 1) {
-            turnsOfRepetition[repetition] = settledFromOf[places.rule][variable];
+            turnsOfRepetition[repetition] = worthOf[places.rule][variable];
         }
     });
     return turnsOfRepetition;
@@ -113,8 +141,10 @@ AllowedValues oneTurnMoreThan(AllowedValues turns, std::optional<Integer> worthC
 }
 
 TurnCounter::TurnCounter(const KernelPattern& pattern)
-    : turnsWorthCountingOf(turnsWorthCounting(pattern))
 {
+    for (const std::optional<WorthOfTurns>& worth : turnsWorthCounting(pattern)) {
+        turnsWorthCountingOf.push_back(worth && worth->period == 1 ? std::optional(worth->from) : std::nullopt);
+    }
 }
 
 AllowedValues TurnCounter::turnsOfTheEmptyWord(ExpressionIndex repetition, bool aTurnMayTakeNoCharacter) const

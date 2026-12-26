@@ -3,6 +3,7 @@
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -17,7 +18,7 @@
 #include <variant>
 
 // The library as embind can give it to JavaScript. A program does not see this module: it uses the classes that
-// algex.mjs makes of it, which bear the names of the C++ library (docs/bindings.md).
+// algex.mjs makes of it, which bear the names of the C++ library (docs/guide.md, section 6).
 
 using emscripten::val;
 
@@ -40,6 +41,15 @@ std::string textIn(const val& bytes)
     std::string text(static_cast<std::size_t>(byteCount), '\0');
     viewOf(text).call<void>("set", bytes);
     return text;
+}
+
+// Where algex.mjs writes a short word, so that a pattern is asked about it with a number: to give an array takes ten times
+// longer than to read such a word.
+std::array<char, 65'536> roomForAWord;
+
+val viewOfTheRoom()
+{
+    return viewOf({roomForAWord.data(), roomForAWord.size()});
 }
 
 // Without this option, a TextDecoder drops the character U+FEFF at the beginning of a text.
@@ -234,6 +244,7 @@ void defineThePattern()
         .function("error", &errorOf)
         .function("warnings", +[](const Compilation& pattern) { return std::make_shared<Algex::Diagnostics>(pattern->warnings()); })
         .function("accepts", +[](const Compilation& pattern, const val& word) { return answerOrError([&] { return pattern->accepts(textIn(word)); }); })
+        .function("acceptsTheWordInTheRoom", +[](const Compilation& pattern, std::size_t byteCount) { return answerOrError([&] { return pattern->accepts(std::string_view(roomForAWord.data(), byteCount)); }); })
         .function("explain", +[](const Compilation& pattern, const val& word) { return answerOrError([&] { return stringOf(pattern->explain(textIn(word))); }); })
         .function("generate", &generate)
         .function("show", +[](const Compilation& pattern) { return stringOf(pattern->show()); })
@@ -249,5 +260,6 @@ EMSCRIPTEN_BINDINGS(algex)
     defineTheRules();
     defineTheDiagnostics();
     defineThePattern();
+    emscripten::function("viewOfTheRoom", &viewOfTheRoom);
     emscripten::function("libraryVersion", +[] { return stringOf(Algex::libraryVersion()); });
 }

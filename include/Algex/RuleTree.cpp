@@ -52,8 +52,7 @@ private:
         return known->second;
     }
 
-    // A rule before it is given anything: it calls itself, when it has a name to do so, and nothing else. A Rule stays
-    // so (docs/decisions.md, D12).
+    // A rule before it is given anything: it calls itself, when it has a name to do so, and nothing else. A Rule stays so.
     static RuleSource sourceThatCallsItselfOnly(const SharedRule& rule, std::uint32_t number)
     {
         RuleSource source{.name = rule.texts.name, .expression = rule.texts.expression, .condition = rule.texts.condition};

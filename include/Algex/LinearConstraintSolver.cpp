@@ -736,6 +736,108 @@ private:
     std::size_t settledDisjunctionCount = 0;
 };
 
+// ─── Answers without elimination ─────────────────────────────────────────────
+
+enum class Extreme : unsigned char {
+    Least,
+    Greatest,
+};
+
+// Nothing when it leaves the range of integers.
+std::optional<bool> isAboveZero(Extreme extreme, const LinearExpression& expression, std::span<const AllowedValues> allowedValues)
+{
+    std::optional<Integer> value = expression.constant;
+    for (const ScaledVariable& scaled : expression.scaledVariables) {
+        if (scaled.variable >= allowedValues.size()) {
+            return std::nullopt;
+        }
+        const AllowedValues allowed = allowedValues[scaled.variable];
+        const bool takesTheGreatestOne = (scaled.coefficient > 0) == (extreme == Extreme::Greatest);
+        if (takesTheGreatestOne && allowed.most == AllowedValues::withoutLimit) {
+            return extreme == Extreme::Greatest;
+        }
+        const std::optional<Integer> term = productWithoutOverflow(scaled.coefficient, takesTheGreatestOne ? allowed.most : allowed.least);
+        value = value && term ? sumWithoutOverflow(*value, *term) : std::nullopt;
+    }
+    return value ? std::optional(*value > 0) : std::nullopt;
+}
+
+class SearchOfTheTruth {
+public:
+    SearchOfTheTruth(const KernelPattern& kernelPattern, std::span<const AllowedValues> allowedValuesOfVariables)
+        : pattern(kernelPattern)
+        , allowedValues(allowedValuesOfVariables)
+    {
+    }
+
+    [[nodiscard]] TruthOfACondition of(ConditionIndex condition) const
+    {
+        return std::visit(
+            Overloaded{
+                [&](const AtMostZero& atMostZero) { return ofAtMostZero(atMostZero.expression); },
+                [&](const Conjunction& conjunction) { return ofConjunction(conjunction.operands); },
+                [&](const Disjunction& disjunction) { return ofDisjunction(disjunction.operands); },
+                [&](const Negation& negation) { return oppositeOf(of(negation.operand)); },
+            },
+            pattern.conditions[condition]);
+    }
+
+private:
+    static constexpr TruthOfACondition always{.holdsSomewhere = true, .failsSomewhere = false};
+    static constexpr TruthOfACondition never{.holdsSomewhere = false, .failsSomewhere = true};
+
+    [[nodiscard]] TruthOfACondition ofAtMostZero(const LinearExpression& expression) const
+    {
+        const std::optional<bool> greatestIsAbove = isAboveZero(Extreme::Greatest, expression, allowedValues);
+        if (greatestIsAbove == false) {
+            return always;
+        }
+        const std::optional<bool> leastIsAbove = isAboveZero(Extreme::Least, expression, allowedValues);
+        if (leastIsAbove == true) {
+            return never;
+        }
+        return {.holdsSomewhere = leastIsAbove ? std::optional(true) : std::nullopt, .failsSomewhere = greatestIsAbove};
+    }
+
+    [[nodiscard]] TruthOfACondition ofConjunction(const std::vector<ConditionIndex>& operands) const
+    {
+        TruthOfACondition together = always;
+        for (auto operand = operands.begin(); operand != operands.end() && together != never; ++operand) {
+            together = ofBothTogether(together, of(*operand));
+        }
+        return together;
+    }
+
+    // It fails where all of them fail together.
+    [[nodiscard]] TruthOfACondition ofDisjunction(const std::vector<ConditionIndex>& operands) const
+    {
+        TruthOfACondition opposite = always;
+        for (auto operand = operands.begin(); operand != operands.end() && opposite != never; ++operand) {
+            opposite = ofBothTogether(opposite, oppositeOf(of(*operand)));
+        }
+        return oppositeOf(opposite);
+    }
+
+    // Two conditions that each hold for some values may hold for different ones.
+    static TruthOfACondition ofBothTogether(const TruthOfACondition& first, const TruthOfACondition& second)
+    {
+        if (first == always) {
+            return second;
+        }
+        if (second == always) {
+            return first;
+        }
+        const bool oneNeverHolds = first.holdsSomewhere == false || second.holdsSomewhere == false;
+        const bool oneFails = first.failsSomewhere == true || second.failsSomewhere == true;
+        return {.holdsSomewhere = oneNeverHolds ? std::optional(false) : std::nullopt, .failsSomewhere = oneFails ? std::optional(true) : std::nullopt};
+    }
+
+    static TruthOfACondition oppositeOf(const TruthOfACondition& truth) { return {.holdsSomewhere = truth.failsSomewhere, .failsSomewhere = truth.holdsSomewhere}; }
+
+    const KernelPattern& pattern;
+    std::span<const AllowedValues> allowedValues;
+};
+
 }
 
 std::optional<AllowedValues> valuesInBoth(AllowedValues first, AllowedValues second)
@@ -776,6 +878,11 @@ AnswerOfTheSolver answerOfTheSolver(const KernelPattern& pattern, ConditionIndex
     ConjunctionSolver solver(reader.numberOfUnknowns(), maximumSteps);
     const bool hasSolution = solver.formulaHasSolution(reader.formulaOfTheConditionInsideTheBox());
     return {hasSolution, solver.stepsTaken()};
+}
+
+TruthOfACondition truthByTheExtremeValues(const KernelPattern& pattern, ConditionIndex condition, std::span<const AllowedValues> allowedValues)
+{
+    return SearchOfTheTruth(pattern, allowedValues).of(condition);
 }
 
 }

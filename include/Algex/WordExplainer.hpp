@@ -63,6 +63,9 @@ struct LimitsOfAnExplanation {
     std::size_t mostRules = 100;
     // Each reading of the word is kept, and none is joined with another one: ten million of them take some seconds.
     std::size_t mostReadings = 10'000'000;
+    // The end of a rule sends on the readings that wait for it. Where a word can be read in many ways, they are sent on again
+    // and again to places that were reached before.
+    std::size_t mostReadingsSentOn = 200'000'000;
     std::size_t mostBytes = 1'000'000'000;
 };
 

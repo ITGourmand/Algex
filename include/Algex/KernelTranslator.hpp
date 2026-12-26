@@ -21,7 +21,7 @@ struct TranslatedPattern {
     std::vector<Diagnostic> warnings;
 };
 
-// Rewrites the sugar into the five constructions of the kernel (docs/syntax.md gives each translation) and applies
+// Rewrites the sugar into the five constructions of the kernel (docs/engine.md, section 1) and applies
 // the static rules: a name between < and > leads to one of the rules that the expression may call and to one only,
 // no repetition counted by a variable lies inside a loop, and the variables of a condition, a computed count being
 // one, are bound on every path of their rule. The first rule written is the start rule, and the names of the rules

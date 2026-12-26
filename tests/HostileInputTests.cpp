@@ -438,6 +438,27 @@ TEST_CASE(hostileDepthIsRefusedAtTheLimitWhateverMakesIt)
     expectTrue(Pattern::compile("(((a{n}b){10}){10}){10}").has_value(), "a thousand copies in all are written out");
 }
 
+// The same condition is a calculation for some values and leaves the range for others: it is never taken for true or false.
+TEST_CASE(hostileFactorOfAVariableNeverGivesAWrongAnswer)
+{
+    const Pattern pattern = patternOf(Pattern::compile("a{n}", "4611686018427387904*n <= 5 or n == 7"));
+    for (std::size_t length = 0; length < 12; ++length) {
+        const std::string word(length, 'a');
+        const bool leavesTheRangeOfIntegers = length >= 2 && length < 7;
+        expectTrue(leavesTheRangeOfIntegers ? throwsExactly<std::overflow_error>([&] { (void)pattern.accepts(word); }) : pattern.accepts(word) == (length == 0 || length == 7),
+            std::format("{} letters are judged, or refused with a reason", length));
+    }
+}
+
+// What two branches begin with is looked at down to its last parts: each one once, and not twice as many times at each level.
+TEST_CASE(hostileDepthOfWhatTwoBranchesBeginWithIsNoTrouble)
+{
+    constexpr std::size_t depth = 120;
+    const Rule deep("Deep", repeated("a(", depth) + "b" + repeated("|c)", depth));
+    const Pattern pattern = patternOf(Pattern::compile(Rules("S", "<Deep>|<Deep>d", deep)));
+    expectTrue(pattern.accepts(repeated("a", depth) + "b") && pattern.accepts("aacd") && !pattern.accepts("aabd"), "every level is there");
+}
+
 TEST_CASE(hostileRefusalOfAHugeTextStaysShort)
 {
     const std::string manyCalls = repeated("<Missing>", 100'000);
@@ -524,6 +545,54 @@ TEST_CASE(hostileLengthOfACommonBeginningDoesNotExhaustTheStack)
     const std::string beginning(20'000, 'a');
     const Pattern pattern = patternOf(Pattern::compile(beginning + "b|" + beginning + "c|" + beginning));
     expectTrue(pattern.accepts(beginning) && pattern.accepts(beginning + "b") && pattern.accepts(beginning + "c") && !pattern.accepts(beginning + "a"), "three branches that begin with twenty thousand letters");
+}
+
+TEST_CASE(hostileNumberOfAlikeBranchesCostsNothingToAWord)
+{
+    const std::string word(100'000, 'a');
+    for (const char* branch : {"a*b", "(a|b)*", "a*a*", "a*(()|c)"}) {
+        const Pattern pattern = patternOf(Pattern::compile(repeated(std::string(branch) + "|", 20'000) + "a*"));
+        expectTrue(pattern.accepts(word) && !pattern.accepts(word + "d"), std::format("twenty thousand times {}", branch));
+    }
+    std::string longerAndLonger = "a";
+    for (std::size_t length = 2; length <= 1000; ++length) {
+        longerAndLonger += "|" + std::string(length, 'a');
+    }
+    const Pattern pattern = patternOf(Pattern::compile(longerAndLonger));
+    expectTrue(pattern.accepts(std::string(1000, 'a')) && pattern.accepts("a") && !pattern.accepts("") && !pattern.accepts(std::string(1001, 'a')), "each branch begins with the one before it");
+}
+
+TEST_CASE(hostileNumberOfWaysToCallItselfIsCompiledAndRead)
+{
+    std::string operators;
+    for (std::size_t number = 0; number < 3000; ++number) {
+        operators += std::format("<E>o{};<E>|", number);
+    }
+    const Pattern expression = patternOf(Pattern::compile(Rule("E", operators + "x")));
+    expectTrue(expression.accepts("xo1;xo2999;xo77;x") && !expression.accepts("xo1;xo3000;x"), "three thousand operators");
+    const std::string longOperator(20'000, 'o');
+    const Pattern sum = patternOf(Pattern::compile(Rule("E", "(<E>" + longOperator + ")+<E>|x")));
+    expectTrue(sum.accepts("x" + longOperator + "x" + longOperator + "x") && !sum.accepts("x" + longOperator + "ox"), "one operator of twenty thousand letters, written twice in the steps");
+}
+
+// Each call leaves other steps to its caller: there would be as many forms of the rule as there are calls.
+TEST_CASE(hostileNumberOfKindsOfCallsIsCompiledAndRead)
+{
+    std::string operators;
+    for (std::size_t number = 0; number < 1000; ++number) {
+        operators += std::format("<E>o{0};<E>p{0};<E>|", number);
+    }
+    const Pattern threeByThree = patternOf(Pattern::compile(Rule("E", operators + "x")));
+    expectTrue(threeByThree.accepts("xo1;xo999;xp999;xp1;x") && !threeByThree.accepts("xo1;xo999;xp1;xp999;x"), "a thousand pairs of operators");
+    std::string lengths;
+    for (std::size_t length = 1; length <= 40; ++length) {
+        lengths += std::format("<E>(,<E>){{{}}};|", length);
+    }
+    const Pattern lists = patternOf(Pattern::compile(Rule("E", lengths + "x")));
+    expectTrue(lists.accepts("x,x;,x,x;") && !lists.accepts("x,x") && lists.accepts("x" + repeated(",x", 40) + ";") && !lists.accepts("x" + repeated(",x", 41) + ";"), "lists of forty lengths");
+    const Pattern oneList = patternOf(Pattern::compile(Rule("E", "<E>" + repeated(",<E>", 2000) + "|x")));
+    expectTrue(oneList.accepts("x" + repeated(",x", 2000)) && !oneList.accepts("x" + repeated(",x", 1999)), "two thousand calls one after the other");
+    expectTrue(patternOf(Pattern::compile(Rule("E", repeated("(<E>|a)?", 60) + "a"))).accepts("aaaa"), "sixty calls that may all be missing");
 }
 
 TEST_CASE(hostileLengthOfAWordIsNoLimit)
@@ -855,7 +924,7 @@ TEST_CASE(hostileKernelIsEitherRefusedByTheCheckerOrSafeToUse)
         }
         const ReadingSteps steps = readingStepsOf(kernel, kernel.startRule);
         for (const std::u32string_view word : {U""sv, U"a"sv, U"aaa"sv}) {
-            const std::optional<bool> answer = answerWithinReachOf([&] { return isAWord(word, steps); });
+            const std::optional<bool> answer = answerWithinReachOf([&] { return WordReader(steps).accepts(word); });
             const std::optional<bool> answerOfTheReference = answerWithinReachOf([&] { return wordBelongsToRule(kernel, kernel.startRule, word); });
             const std::optional<bool> answerExplained = answerWithinReachOf([&] { return explanationOf(word, kernel, kernel.startRule).isAccepted; });
             expectTrue(!answer || !answerOfTheReference || *answer == *answerOfTheReference, "the two recognizers agree on\n" + describeKernelPattern(kernel));

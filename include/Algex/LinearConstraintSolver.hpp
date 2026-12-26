@@ -51,7 +51,7 @@ inline constexpr Integer maximumStepsOfTheSolver = 20'000'000;
 inline constexpr std::size_t maximumUnknownsOfOneCondition = 128;
 
 // Whether the variables of a rule can take natural values, each inside its allowed values, that satisfy this
-// condition of the pattern. The answer is exact: the unknowns are eliminated one by one (docs/solver.md).
+// condition of the pattern. The answer is exact: the unknowns are eliminated one by one (docs/engine.md, section 4).
 // Throws std::overflow_error when a coefficient leaves the 64-bit range, SolverLimitExceeded, among other reasons
 // when the question takes more than maximumSteps steps, and std::out_of_range when the condition bears on a variable
 // that has no allowed values.
@@ -64,5 +64,17 @@ struct AnswerOfTheSolver {
     Integer stepCount = 0;
 };
 [[nodiscard]] AnswerOfTheSolver answerOfTheSolver(const KernelPattern& pattern, ConditionIndex condition, std::span<const AllowedValues> allowedValues, Integer maximumSteps);
+
+// Among the valuations that give each variable one of its allowed values. Nothing where it is not known.
+struct TruthOfACondition {
+    std::optional<bool> holdsSomewhere;
+    std::optional<bool> failsSomewhere;
+
+    bool operator==(const TruthOfACondition&) const = default;
+};
+
+// What the least and the greatest value of each comparison tell, without eliminating anything. They tell everything of
+// one comparison, and of any condition once every variable has one value.
+[[nodiscard]] TruthOfACondition truthByTheExtremeValues(const KernelPattern& pattern, ConditionIndex condition, std::span<const AllowedValues> allowedValues);
 
 }

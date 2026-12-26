@@ -76,7 +76,7 @@ private:
             Overloaded{
                 [](const OneCharacter& oneCharacter) { return WordBeginning{oneCharacter.allowedCharacters, false}; },
                 [&](const RuleCall& call) { return found.ofRule[call.rule]; },
-                [&](const Concatenation& concatenation) { return beginningOfConcatenation(concatenation); },
+                [&](const Concatenation& concatenation) { return found.ofTheSequence(concatenation.parts); },
                 [&](const Alternative& alternative) { return beginningOfAlternative(alternative); },
                 [&](const BoundRepetition& repetition) {
                     WordBeginning beginning = found.ofExpression[repetition.body];
@@ -87,24 +87,11 @@ private:
             pattern.expressions[expression]);
     }
 
-    [[nodiscard]] WordBeginning beginningOfConcatenation(const Concatenation& concatenation) const
-    {
-        WordBeginning beginning{CharacterSet::none(), true};
-        for (auto part = concatenation.parts.begin(); part != concatenation.parts.end() && beginning.mayBeTheEmptyWord; ++part) {
-            const WordBeginning& ofThePart = found.ofExpression[*part];
-            beginning.characters = unionOrEveryCharacter(beginning.characters, ofThePart.characters);
-            beginning.mayBeTheEmptyWord = ofThePart.mayBeTheEmptyWord;
-        }
-        return beginning;
-    }
-
     [[nodiscard]] WordBeginning beginningOfAlternative(const Alternative& alternative) const
     {
         WordBeginning beginning;
         for (const ExpressionIndex branch : alternative.branches) {
-            const WordBeginning& ofTheBranch = found.ofExpression[branch];
-            beginning.characters = unionOrEveryCharacter(beginning.characters, ofTheBranch.characters);
-            beginning.mayBeTheEmptyWord = beginning.mayBeTheEmptyWord || ofTheBranch.mayBeTheEmptyWord;
+            beginning = beginningOfEither(beginning, found.ofExpression[branch]);
         }
         return beginning;
     }
@@ -124,6 +111,20 @@ CharacterSet unionOrEveryCharacter(const CharacterSet& first, const CharacterSet
     constexpr std::size_t mostPieces = 64;
     CharacterSet together = first.joinedWith(second);
     return together.ranges().size() <= mostPieces ? together : CharacterSet::everyCharacter();
+}
+
+WordBeginning beginningOfEither(const WordBeginning& first, const WordBeginning& second)
+{
+    return {unionOrEveryCharacter(first.characters, second.characters), first.mayBeTheEmptyWord || second.mayBeTheEmptyWord};
+}
+
+WordBeginning WordBeginnings::ofTheSequence(std::span<const ExpressionIndex> parts) const
+{
+    WordBeginning beginning{CharacterSet::none(), true};
+    for (auto part = parts.begin(); part != parts.end() && beginning.mayBeTheEmptyWord; ++part) {
+        beginning = {unionOrEveryCharacter(beginning.characters, ofExpression[*part].characters), ofExpression[*part].mayBeTheEmptyWord};
+    }
+    return beginning;
 }
 
 WordBeginnings wordBeginningsOf(const KernelPattern& pattern, RuleIndex startRule)

@@ -63,22 +63,34 @@ Compilation report()
     return Algex::Pattern::compile(Algex::Rules("Report", "(<Line>|<Comment>)*", line, comment));
 }
 
+// Each list is a rule that ends with itself, as a grammar writes it.
+Compilation listsOfLists()
+{
+    const Algex::Rule letter("Letter", "[a-z]");
+    const Algex::Rules word("Word", "<Letter><Word>|<Letter>", letter);
+    const Algex::Rules line("Line", R"(<Word> <Line>|<Word>\n)", word);
+    return Algex::Pattern::compile(Algex::Rules("Text", "<Line><Text>|<Line>", line));
+}
+
 Compilation balancedParentheses()
 {
     return Algex::Pattern::compile(Algex::Rule("S", R"(\(<S>\)<S>|())"));
 }
 
-// How long a question takes, at best. The answer that is expected is yes.
+// How long a question takes at best, when it is asked so many times in a row. The answer that is expected is yes.
 template <typename Question>
-double fewestMilliseconds(int times, const Question& ask)
+double fewestMicroseconds(int rounds, int questionsInARow, const Question& ask)
 {
     double fewest = std::numeric_limits<double>::max();
-    for (int time = 0; time < times; ++time) {
+    for (int round = 0; round < rounds; ++round) {
+        bool isAlwaysAccepted = true;
         const auto start = std::chrono::steady_clock::now();
-        const bool answer = ask();
-        const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
-        fewest = std::min(fewest, elapsed.count());
-        if (!answer) {
+        for (int question = 0; question < questionsInARow; ++question) {
+            isAlwaysAccepted = ask() && isAlwaysAccepted;
+        }
+        const std::chrono::duration<double, std::micro> elapsed = std::chrono::steady_clock::now() - start;
+        fewest = std::min(fewest, elapsed.count() / questionsInARow);
+        if (!isAlwaysAccepted) {
             std::println("REFUSED, AGAINST WHAT IS EXPECTED");
         }
     }
@@ -94,10 +106,10 @@ void measure(const Measurement& measurement)
     const Algex::Pattern& pattern = *measurement.pattern;
     const std::string shortWord = measurement.wordOfLength(100);
     const std::string longWord = measurement.wordOfLength(10'000'000);
-    const double shortWordRead = fewestMilliseconds(1000, [&] { return pattern.accepts(shortWord); });
-    const double longWordRead = fewestMilliseconds(2, [&] { return pattern.accepts(longWord); });
-    const double shortWordExplained = fewestMilliseconds(10, [&] { return pattern.explain(shortWord).starts_with("accepted"); });
-    std::println("{:<40} {:>8.1f} µs {:>10.0f} ms {:>12.1f} µs", measurement.title, 1000 * shortWordRead, longWordRead, 1000 * shortWordExplained);
+    const double shortWordRead = fewestMicroseconds(20, 1000, [&] { return pattern.accepts(shortWord); });
+    const double longWordRead = fewestMicroseconds(3, 1, [&] { return pattern.accepts(longWord); });
+    const double shortWordExplained = fewestMicroseconds(10, 1, [&] { return pattern.explain(shortWord).starts_with("accepted"); });
+    std::println("{:<40} {:>8.2f} µs {:>10.0f} ms {:>12.1f} µs", measurement.title, shortWordRead, longWordRead / 1000, shortWordExplained);
 }
 
 }
@@ -109,6 +121,9 @@ int main()
         {"the tokens of a program", programTokens(), [](std::size_t length) { return upTo(length, "int main() { // begin\n    const double x_1 = 3.14 * f(\"a \\\"text\\\"\", 42);\n}\n"); }},
         {"JSON", json(), [](std::size_t length) { return "[" + upTo(length, R"({"name": "some words", "values": [1, -22, 3.5e10], "next": {"a": null, "b": [true, false]}}, )") + "0]"; }},
         {"the report of the README", report(), [](std::size_t length) { return upTo(length, "# build status\ncpu: [=======---]\ndisk: [==--------]\n"); }},
+        {"text, lines, words, letters: four rules", listsOfLists(), [](std::size_t length) { return upTo(length, "a line of an ordinary text\n"); }},
+        {"S = <S><S><S>|a", Algex::Pattern::compile(Algex::Rule("S", "<S><S><S>|a")), [](std::size_t length) { return std::string(length / 2 * 2 + 1, 'a'); }},
+        {"sums and products, with one rule", Algex::Pattern::compile(Algex::Rule("E", R"(<E>[-+*/]<E>|\(<E>\)|\d+)")), [](std::size_t length) { return upTo(length, "1+23*(4-5)/") + "6"; }},
         {"parentheses, side by side", balancedParentheses(), [](std::size_t length) { return upTo(length, "(()())((()))"); }},
         {"parentheses, one inside the other", balancedParentheses(), [](std::size_t length) { return std::string(length / 2, '(') + std::string(length / 2, ')'); }},
         {"a{n}b{n}c{n}", Algex::Pattern::compile("a{n}b{n}c{n}"), [](std::size_t length) { return std::string(length / 3, 'a') + std::string(length / 3, 'b') + std::string(length / 3, 'c'); }},

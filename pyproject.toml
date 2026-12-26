@@ -19,7 +19,7 @@ classifiers = [
 [project.urls]
 Homepage = "https://itgourmand.github.io/Algex/"
 Source = "https://github.com/ITGourmand/Algex"
-Documentation = "https://github.com/ITGourmand/Algex/blob/main/docs/bindings.md"
+Documentation = "https://github.com/ITGourmand/Algex/blob/main/docs/guide.md"
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"

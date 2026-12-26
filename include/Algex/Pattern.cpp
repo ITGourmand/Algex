@@ -7,7 +7,6 @@
 #include "Algex/RandomWords.hpp"
 #include "Algex/Utf8.hpp"
 #include "Algex/WordExplainer.hpp"
-#include "Algex/WordReader.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -37,12 +36,18 @@ std::vector<std::uint32_t> rulesGivenTo(std::uint32_t rule, const RuleSource& so
 
 }
 
+Pattern::Compiled::Compiled(KernelPattern translatedPattern)
+    : kernel(std::move(translatedPattern))
+    , steps(readingStepsOf(kernel, kernel.startRule))
+    , readers(steps)
+{
+}
+
 Pattern::Pattern(KernelPattern translatedPattern, std::shared_ptr<const std::vector<RuleSource>> rulesAsWritten, Diagnostics warnings)
-    : writtenRules(std::move(rulesAsWritten))
+    : compiled(std::make_shared<const Compiled>(std::move(translatedPattern)))
+    , writtenRules(std::move(rulesAsWritten))
     , compilationWarnings(std::move(warnings))
 {
-    ReadingSteps steps = readingStepsOf(translatedPattern, translatedPattern.startRule);
-    compiled = std::make_shared<const Compiled>(std::move(translatedPattern), std::move(steps));
 }
 
 std::expected<Pattern, Diagnostics> Pattern::compile(std::string_view expression, std::string_view condition, PlaceInAProgram placeOfTheCall)
@@ -78,20 +83,22 @@ std::expected<Pattern, Diagnostics> Pattern::compileSources(std::vector<RuleSour
 
 bool Pattern::accepts(std::string_view utf8Word) const
 {
-    WordReader reader(compiled->steps);
-    for (std::size_t position = 0; position < utf8Word.size();) {
-        const std::optional<DecodedCharacter> decoded = decodeUtf8CharacterAt(utf8Word, position);
-        if (!decoded || !reader.read(decoded->character)) {
-            return false;
-        }
-        position += decoded->byteCount;
-    }
-    return reader.isAWord();
+    return someReaderAccepts(utf8Word);
 }
 
 bool Pattern::accepts(std::u32string_view word) const
 {
-    return isAWord(word, compiled->steps);
+    return someReaderAccepts(word);
+}
+
+// A reader that throws does not come back.
+template <typename Word>
+bool Pattern::someReaderAccepts(Word word) const
+{
+    std::unique_ptr<WordReader> reader = compiled->readers.take();
+    const bool isAccepted = reader->accepts(word);
+    compiled->readers.giveBack(std::move(reader));
+    return isAccepted;
 }
 
 std::string Pattern::explain(std::string_view utf8Word) const

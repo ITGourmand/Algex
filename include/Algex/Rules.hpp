@@ -12,7 +12,7 @@
 
 namespace Algex {
 
-// One rule as it is written: a name, an expression and a condition (docs/syntax.md).
+// One rule as it is written: a name, an expression and a condition (docs/guide.md).
 // A Rules that is given it calls it by <name>; its own expression calls no rule but itself. The condition bears on the
 // variables of the expression and on nothing else.
 //

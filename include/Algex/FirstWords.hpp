@@ -19,7 +19,7 @@ public:
 };
 
 // The first words of the language of the rule: as many as asked, or all of them when it has fewer. They go from the
-// shortest to the longest and, for one length, in the order of CharacterOrder.hpp (docs/examples.md, section 2).
+// shortest to the longest and, for one length, in the order of CharacterOrder.hpp.
 // The pattern must be well-formed. Throws WordsOutOfReach when finding the next word takes more than this number of
 // steps, and what conditionHasSolution throws.
 [[nodiscard]] std::vector<std::u32string> firstWordsOfRule(const KernelPattern& pattern, RuleIndex rule, std::size_t wordCount,

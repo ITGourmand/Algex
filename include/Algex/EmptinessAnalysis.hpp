@@ -36,7 +36,7 @@ struct RuleWithoutWord {
 inline constexpr Integer maximumStepsOfOneEmptinessQuestion = 100'000;
 
 // The rules of a well-formed pattern that match no word, generated rules included, in the order of the rules
-// (docs/theory.md, section 2). A rule that is named matches no word. A rule whose question is beyond the solver, by its
+// (docs/engine.md, section 7). A rule that is named matches no word. A rule whose question is beyond the solver, by its
 // steps, its unknowns or the 64-bit range, is not named, and counts as matching a word for the rules that call it.
 // Beside the questions to the solver, the work is proportional to the size of the pattern.
 [[nodiscard]] std::vector<RuleWithoutWord> rulesThatMatchNoWord(const KernelPattern& pattern);

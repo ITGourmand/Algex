@@ -66,7 +66,7 @@ void expectCounts(const TestedRules& rules, std::size_t variablesCounted, bool c
     const ReadingPlan plan(kernel, kernel.startRule, ReadingPurpose::Answer);
     const CountsOfRule& counts = plan.countsOfRule(kernel.startRule);
     expectEqual(counts.variables.size(), variablesCounted, location);
-    expectEqual(counts.conditionIsToBeChecked, conditionIsToBeChecked, location);
+    expectEqual(counts.conditionIsToBeChecked(), conditionIsToBeChecked, location);
 }
 
 }
@@ -102,7 +102,11 @@ TEST_CASE(planCountsWhatAConditionOrAnotherRepetitionAsksFor)
     expectCounts("a{n}b{n}", 1, false);
     expectCounts({"a{n}b{m}", "n < m"}, 2, true);
     expectCounts({"a{n}b", "n < 8"}, 0, false);
-    expectCounts({"a{n}b{m}", "n < 8 and m < 8"}, 2, true);
+    expectCounts({"a{n}b{m}", "n < 8 and m < 8"}, 0, false);
+    expectCounts({"a{n}b{m}", "n < 8 or m < 8"}, 2, true);
+    expectCounts({"a{n}b{m}c{p}", "n < 8 and m < p"}, 2, true);
+    expectCounts({"a{n}b{m}", "n % 2 == 0 and m % 3 != 1"}, 0, false);
+    expectCounts({"a{n}b{m}", "n % 2 == m % 2"}, 2, true);
     expectCounts({"a{n}(){q}", "n == 2*q"}, 1, true);
     expectCounts({"a{n}b{m}", "0 > 1"}, 0, true);
 }

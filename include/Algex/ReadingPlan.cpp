@@ -1,7 +1,9 @@
 #include "Algex/ReadingPlan.hpp"
 
+#include "Algex/ConditionParts.hpp"
 #include "Algex/EmptinessAnalysis.hpp"
 #include "Algex/FirstNumber.hpp"
+#include "Algex/KnownRemainders.hpp"
 #include "Algex/Overloaded.hpp"
 #include "Algex/TurnsWorthCounting.hpp"
 
@@ -21,10 +23,20 @@ constexpr std::uint64_t tooManySteps = 1'000'000'000;
 
 std::uint64_t placesForTheTurnsOf(const TurnsOfRepetition& turns)
 {
-    const Integer last = std::min(turns.worthCounting.value_or(AllowedValues::withoutLimit), turns.most);
-    return std::min(static_cast<std::uint64_t>(last) + 1, tooManySteps);
+    return std::min(static_cast<std::uint64_t>(turns.lastWithAPlace()) + 1, tooManySteps);
 }
 
+}
+
+Integer TurnsOfRepetition::lastWithAPlace() const
+{
+    return goRound() ? sumWithoutOverflow(worth->from, worth->period - 1).value_or(most) : most;
+}
+
+AllowedValues TurnsOfRepetition::worthOfThePlaceOf(Integer turns) const
+{
+    const bool standsForAllThatFollow = goRound() && worth->period == 1 && turns == worth->from;
+    return standsForAllThatFollow ? AllowedValues::atLeast(turns) : AllowedValues::exactly(turns);
 }
 
 ReadingPlan::ReadingPlan(const KernelPattern& kernelPattern, RuleIndex startRule, ReadingPurpose purposeOfTheReading)
@@ -41,7 +53,7 @@ ReadingPlan::ReadingPlan(const KernelPattern& kernelPattern, RuleIndex startRule
     , ruleSurelyMatchesTheEmptyWord(kernelPattern.rules.size(), false)
     , countsOf(kernelPattern.rules.size())
     , expressionCounts(kernelPattern.expressions.size(), false)
-    , repetitionThatDecides(kernelPattern.rules.size())
+    , settledTurnsOf(kernelPattern.expressions.size())
 {
     limitTheStepsWrittenTwice();
     findTheTurnsOfEachRepetition();
@@ -67,7 +79,7 @@ void ReadingPlan::limitTheStepsWrittenTwice()
 
 void ReadingPlan::findTheTurnsOfEachRepetition()
 {
-    const std::vector<std::optional<Integer>> worthCounting = turnsWorthCounting(pattern);
+    const std::vector<std::optional<WorthOfTurns>> worthOf = turnsWorthCounting(pattern);
     for (std::size_t place = 0; place < rules.size(); ++place) {
         if (isReadAsWritten(rules[place])) {
             continue;
@@ -75,7 +87,7 @@ void ReadingPlan::findTheTurnsOfEachRepetition()
         for (const ExpressionIndex expression : expressionsOf[place]) {
             const BoundRepetition* repetition = std::get_if<BoundRepetition>(&pattern.expressions[expression]);
             if (repetition != nullptr && !isTheEmptyWord(pattern, repetition->body)) {
-                turnsOf[expression].worthCounting = worthCounting[expression];
+                turnsOf[expression].worth = worthOf[expression];
                 turnsOf[expression].most = mostTurnsOf(expression, rules[place]);
             }
         }
@@ -86,7 +98,8 @@ Integer ReadingPlan::mostTurnsOf(ExpressionIndex repetition, RuleIndex rule)
 {
     constexpr Integer moreThanAnyWordTakes = Integer{1} << 40;
     const auto mayTake = [&](Integer turns) { return conditions.mayHoldWith(AllowedValues::atLeast(turns), countVariableOf(repetition), rule); };
-    const Integer beyond = turnsOf[repetition].worthCounting.value_or(moreThanAnyWordTakes);
+    const std::optional<WorthOfTurns>& worth = turnsOf[repetition].worth;
+    const Integer beyond = worth ? worth->from : moreThanAnyWordTakes;
     return mayTake(beyond) ? AllowedValues::withoutLimit : firstNumberWithAYes(0, [&](Integer turns) { return !mayTake(turns + 1); });
 }
 
@@ -136,7 +149,12 @@ void ReadingPlan::closeRule(RuleIndex rule, const std::vector<ExpressionIndex>& 
 {
     for (const ExpressionIndex expression : expressions) {
         if (const BoundRepetition* repetition = std::get_if<BoundRepetition>(&pattern.expressions[expression])) {
-            turnsOf[expression].way = wayToReadTurnsOf(*repetition, turnsOf[expression]);
+            TurnsOfRepetition& turns = turnsOf[expression];
+            turns.way = wayToReadTurnsOf(*repetition, turns);
+            const bool areTooManyToGoRound = turns.way != WayToReadTurns::TurnByTurn && turns.worth && turns.worth->period > 1;
+            if (areTooManyToGoRound) {
+                turns.worth.reset();
+            }
         }
         stepCountOf[expression] = std::min(stepCountOfExpression(expression), tooManySteps);
     }
@@ -149,12 +167,12 @@ void ReadingPlan::closeRule(RuleIndex rule, const std::vector<ExpressionIndex>& 
 
 WayToReadTurns ReadingPlan::wayToReadTurnsOf(const BoundRepetition& repetition, const TurnsOfRepetition& turns) const
 {
-    if (!turns.worthCounting) {
-        return purpose == ReadingPurpose::Answer && onlyCharacterOf(repetition.body) ? WayToReadTurns::AsABlock : WayToReadTurns::Counted;
+    const std::uint64_t places = turns.worth ? placesForTheTurnsOf(turns) : tooManySteps;
+    if (places == 1 || places * (stepCountOf[repetition.body] + 1) <= mostStepsOfTheCopiesOfOne) {
+        return WayToReadTurns::TurnByTurn;
     }
-    const std::uint64_t places = placesForTheTurnsOf(turns);
-    const bool isWorthThePlaces = places == 1 || places * (stepCountOf[repetition.body] + 1) <= mostStepsOfTheCopiesOfOne;
-    return isWorthThePlaces ? WayToReadTurns::TurnByTurn : WayToReadTurns::Counted;
+    const bool areCountedToTheEnd = !turns.worth || turns.worth->period > 1;
+    return areCountedToTheEnd && purpose == ReadingPurpose::Answer && onlyCharacterOf(repetition.body) ? WayToReadTurns::AsABlock : WayToReadTurns::Counted;
 }
 
 std::uint64_t ReadingPlan::stepCountOfExpression(ExpressionIndex expression) const
@@ -237,14 +255,14 @@ bool ReadingPlan::conditionHoldsForTheEmptyWord(RuleIndex rule, const std::vecto
 
 void ReadingPlan::decideWhatIsCountedIn(RuleIndex rule, const std::vector<ExpressionIndex>& expressions)
 {
-    repetitionThatDecides[rule] = repetitionThatDecidesTheConditionOf(rule, expressions);
     CountsOfRule& counts = countsOf[rule];
-    counts.conditionIsToBeChecked = !repetitionThatDecides[rule] && !isConditionWithoutRequirement(pattern, pattern.rules[rule].condition);
+    counts.partsToCheck = partsThatNoRepetitionSettles(rule, expressions);
+    counts.conditionIsKnownToHoldForSomeValues = someValuesSatisfyTheConditionOf(rule) == true;
 
     // Turns of the empty word may be any number: there is nothing to count.
     const auto isCounted = [&](ExpressionIndex expression) {
         const BoundRepetition* repetition = std::get_if<BoundRepetition>(&pattern.expressions[expression]);
-        return repetition != nullptr && !isTheEmptyWord(pattern, repetition->body) && turnsOf[expression].worthCounting != 0 && repetitionThatDecides[rule] != expression;
+        return repetition != nullptr && !isTheEmptyWord(pattern, repetition->body) && !turnsOf[expression].areNotWorthCounting() && !settledTurnsOf[expression];
     };
     const auto countsItsTurnsOneByOne = [&](ExpressionIndex expression) { return isCounted(expression) && turnsOf[expression].way == WayToReadTurns::Counted; };
     counts.countCount = std::ranges::any_of(expressions, countsItsTurnsOneByOne) ? 1 : 0;
@@ -269,42 +287,57 @@ std::optional<CountIndex> ReadingPlan::countOf(VariableIndex variable, RuleIndex
     return counted == variables.end() || counted->variable != variable ? std::nullopt : std::optional(counted->count);
 }
 
-// A condition on one variable, which one repetition counts and every way through the rule goes through, is settled when
-// that repetition ends: nothing has to be remembered for it.
-std::optional<ExpressionIndex> ReadingPlan::repetitionThatDecidesTheConditionOf(RuleIndex rule, const std::vector<ExpressionIndex>& expressions)
+// What the condition says of one variable alone is settled when the repetition of this variable ends: nothing has to be
+// remembered for it.
+std::vector<ConditionIndex> ReadingPlan::partsThatNoRepetitionSettles(RuleIndex rule, const std::vector<ExpressionIndex>& expressions)
 {
-    std::set<VariableIndex> variables;
-    forEachComparisonIn(pattern, pattern.rules[rule].condition, [&](const LinearExpression& comparison) {
-        std::ranges::transform(comparison.scaledVariables, std::inserter(variables, variables.end()), &ScaledVariable::variable);
-    });
-    if (variables.size() != 1 || !variablesBoundOnEveryPath(pattern, pattern.rules[rule], pattern.rules[rule].body)[*variables.begin()]) {
-        return std::nullopt;
-    }
-    const auto decides = [&](ExpressionIndex expression) {
+    ConditionParts parts = partsOfTheConditionOf(pattern.rules[rule], pattern);
+    for (const ExpressionIndex expression : expressions) {
         const BoundRepetition* repetition = std::get_if<BoundRepetition>(&pattern.expressions[expression]);
-        return repetition != nullptr && repetition->countVariable == *variables.begin() && turnsOf[expression].way == WayToReadTurns::TurnByTurn
-            && !isTheEmptyWord(pattern, repetition->body) && everyAnswerIsWithinReach(expression, rule);
-    };
-    const auto found = std::ranges::find_if(expressions, decides);
-    return found == expressions.end() ? std::nullopt : std::optional(*found);
-}
-
-bool ReadingPlan::everyAnswerIsWithinReach(ExpressionIndex repetition, RuleIndex rule)
-{
-    const Integer worthCounting = turnsOf[repetition].worthCounting.value_or(0);
-    ValuationBox valuations(pattern.rules[rule].variableNames.size());
-    for (Integer turns = 0; turns <= std::min(worthCounting, turnsOf[repetition].most); ++turns) {
-        valuations[countVariableOf(repetition)] = turns == worthCounting ? AllowedValues::atLeast(turns) : AllowedValues::exactly(turns);
-        if (!conditions.answerWithinReach(valuations, rule)) {
-            return false;
+        if (repetition == nullptr || isTheEmptyWord(pattern, repetition->body) || turnsOf[expression].way != WayToReadTurns::TurnByTurn || parts.isAmongSeveral[repetition->countVariable]) {
+            continue;
+        }
+        std::vector<ConditionIndex>& aboutTheTurns = parts.aboutOneVariable[repetition->countVariable];
+        settledTurnsOf[expression] = turnsAllowedBy(aboutTheTurns, expression, rule);
+        if (settledTurnsOf[expression] && std::ranges::contains(*settledTurnsOf[expression], true)) {
+            aboutTheTurns.clear();
         }
     }
-    return true;
+    std::vector<ConditionIndex> left = std::move(parts.aboutSeveral);
+    for (const std::vector<ConditionIndex>& aboutOne : parts.aboutOneVariable) {
+        std::ranges::copy(aboutOne, std::back_inserter(left));
+    }
+    std::ranges::copy_if(parts.aboutNone, std::back_inserter(left), [&](ConditionIndex part) { return truthByTheExtremeValues(pattern, part, {}).holdsSomewhere != true; });
+    return withTheirDefinitions(std::move(left), parts, pattern.rules[rule], pattern);
 }
 
-bool ReadingPlan::mayStopAfter(AllowedValues turns, ExpressionIndex repetition, RuleIndex rule)
+// For each number of turns that has a place of its own. Nothing when an answer is beyond a calculation.
+std::optional<std::vector<bool>> ReadingPlan::turnsAllowedBy(const std::vector<ConditionIndex>& parts, ExpressionIndex repetition, RuleIndex rule) const
 {
-    return repetitionThatDecides[rule] != repetition || conditions.mayHoldWith(turns, countVariableOf(repetition), rule);
+    const TurnsOfRepetition& turns = turnsOf[repetition];
+    const Integer last = turns.lastWithAPlace();
+    std::vector<bool> areAllowed;
+    for (Integer number = 0; number <= last; ++number) {
+        ValuationBox valuations(pattern.rules[rule].variableNames.size());
+        valuations[countVariableOf(repetition)] = turns.worthOfThePlaceOf(number);
+        valuations = withTheKnownRemainders(std::move(valuations), pattern.rules[rule]);
+        bool isAllowed = true;
+        for (const ConditionIndex part : parts) {
+            const TruthOfACondition truth = truthByTheExtremeValues(pattern, part, valuations);
+            const bool alwaysHolds = truth.failsSomewhere == false;
+            if (!alwaysHolds && truth.holdsSomewhere != false) {
+                return std::nullopt;
+            }
+            isAllowed = isAllowed && alwaysHolds;
+        }
+        areAllowed.push_back(isAllowed);
+    }
+    return areAllowed;
+}
+
+std::optional<bool> ReadingPlan::someValuesSatisfyTheConditionOf(RuleIndex rule)
+{
+    return conditions.answerWithinReach(ValuationBox(pattern.rules[rule].variableNames.size()), rule);
 }
 
 }

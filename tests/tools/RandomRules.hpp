@@ -35,7 +35,41 @@ public:
         return TestedRules(std::move(rules));
     }
 
+    // Rules that often begin and end with a call to themselves, so that a word can be read in many ways.
+    TestedRules writeAmbiguousRules()
+    {
+        ruleCount = random.between(1, 2);
+        std::vector<TestedRule> rules;
+        for (int rule = 0; rule < ruleCount; ++rule) {
+            const bool counts = random.oneTimeIn(3);
+            std::string expression = counts ? writeTwoCountedLetters() : writeLetters();
+            for (int branch = random.between(1, 3); branch > 0; --branch) {
+                expression += "|" + writeCallAtAnEnd(rule) + writeExpressionWithoutVariable(1) + (counts ? writeTwoCountedLetters() : "") + writeCallAtAnEnd(rule);
+                expression += random.oneTimeIn(3) ? writeLetters() + "*" : "";
+            }
+            constexpr std::string_view conditions[] = {"x == y", "x != y", "x < y", "x + y == 2", "x > 1 or y == 0"};
+            rules.push_back({std::format("R{}", rule), std::move(expression), counts ? std::string(conditions[random.below(5)]) : ""});
+        }
+        return TestedRules(std::move(rules));
+    }
+
 private:
+    // The second count may be known only in one of two branches: the first one is then kept to the end of the rule.
+    std::string writeTwoCountedLetters()
+    {
+        const std::string first = writeLetters();
+        const std::string second = writeLetters();
+        return random.oneTimeIn(3) ? std::format("{}{{x}}({}{{y}}|b(){{y}})", first, second) : std::format("{}{{x}}{}{{y}}", first, second);
+    }
+
+    std::string writeCallAtAnEnd(int rule)
+    {
+        if (random.oneTimeIn(4)) {
+            return "";
+        }
+        return std::format("<R{}>", random.oneTimeIn(5) ? random.between(0, ruleCount - 1) : rule);
+    }
+
     std::string writeLetters()
     {
         constexpr std::string_view choices[] = {"a", "b", "[ab]", "(ab)", "(ba)"};

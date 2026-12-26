@@ -4,6 +4,7 @@
 #include "tools/RandomKernels.hpp"
 #include "tools/RandomRules.hpp"
 #include "tools/ReferenceRecognizer.hpp"
+#include "tools/ViciousRules.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -13,7 +14,7 @@
 #include <string>
 #include <string_view>
 
-// The two recognizers against the equations of docs/semantics.md applied directly, on every word up to some length; then
+// The two recognizers against the equations of docs/engine.md applied directly, on every word up to some length; then
 // one against the other on words too long for the equations.
 
 using namespace Algex;
@@ -25,15 +26,16 @@ using RandomKernels::RandomKernelWriter;
 using RandomRules::RandomRulesWriter;
 using ReferenceRecognizer::wordBelongsToRule;
 using Testing::expectTrue;
+using ViciousRules::ViciousRulesWriter;
 
 namespace {
 
-void expectTheAnswerOfBothRecognizers(bool expected, const KernelPattern& kernel, RuleIndex rule, const ReadingSteps& steps, const std::u32string& word, std::source_location location)
+void expectTheAnswerOfBothRecognizers(bool expected, const KernelPattern& kernel, RuleIndex rule, WordReader& reader, const std::u32string& word, std::source_location location)
 {
     const auto said = [&](std::string_view recognizer) {
         return std::format("rule {} of\n{}should {} \"{}\", and {} says the opposite", kernel.rules[rule].name, describeKernelPattern(kernel), expected ? "accept" : "refuse", encodeUtf8(word), recognizer);
     };
-    expectTrue(isAWord(word, steps) == expected, said("the reader"), location);
+    expectTrue(reader.accepts(word) == expected, said("the reader"), location);
     expectTrue(wordBelongsToRule(kernel, rule, word) == expected, said("the reference recognizer"), location);
 }
 
@@ -44,8 +46,9 @@ void expectTheLanguagesOfTheEquations(const KernelPattern& kernel, std::u32strin
     const LanguageEnumeration::EquationsAppliedDirectly equations(kernel, alphabet, maximumLength, maximumValue);
     for (RuleIndex rule = 0; rule < kernel.rules.size(); ++rule) {
         const ReadingSteps steps = readingStepsOf(kernel, rule);
+        WordReader reader(steps);
         for (const std::u32string& word : LanguageEnumeration::everyWordUpTo(alphabet, maximumLength)) {
-            expectTheAnswerOfBothRecognizers(equations.languageOf(rule).contains(word), kernel, rule, steps, word, location);
+            expectTheAnswerOfBothRecognizers(equations.languageOf(rule).contains(word), kernel, rule, reader, word, location);
         }
     }
 }
@@ -81,6 +84,7 @@ TEST_CASE(recognizersAgreeWithTheEquationsOnWrittenPatterns)
     expectTheLanguageOfTheEquations({{"S", "<S>a|b|<S><S>"}}, U"ab", 6, 0);
     expectTheLanguageOfTheEquations({"(a{n}b){2}a{m}", "m != n and n + m <= 3"}, U"ab", 7, 7);
     expectTheLanguageOfTheEquations({"a{n}b{m}", "n % 2 == m % 3 or n > m + 1"}, U"ab", 4, 4);
+    expectTheLanguageOfTheEquations({"a{n}", "n % 1 == 1 or n < 3"}, U"ab", 6, 6);
     expectTheLanguageOfTheEquations({{"A", "<B>{k}c{k}<A>?"}, {"B", "a<B>?|<C>"}, {"C", "b{n}a{n+1}"}}, U"abc", 5, 5);
     expectTheLanguageOfTheEquations({{"A", "<Pair>*<Odd>?"}, {"Pair", "a{n}b{n}", "n >= 1"}, {"Odd", "b{n}", "n % 2 == 1"}}, U"ab", 6, 6);
     expectTheLanguageOfTheEquations({"(){q}a{n}b{2*q}", "n <= q"}, U"ab", 6, 6);
@@ -92,6 +96,8 @@ TEST_CASE(recognizersAgreeWithTheEquationsOnWrittenPatterns)
     expectTheLanguageOfTheEquations({{"A", "(<B>|a){n}b{n}"}, {"B", "a{n}b{m}", "n == m"}}, U"ab", 6, 6);
     expectTheLanguageOfTheEquations({{"S", "a{n}<S>b{n}|c?"}}, U"abc", 5, 5);
     expectTheLanguageOfTheEquations({{"S", "a{n}b{m}(<S>|c)", "n <= m"}}, U"abc", 6, 6);
+    expectTheLanguageOfTheEquations({{"S", "a{n}(b{m}|c(){m})<S>?", "n == 2*m"}}, U"abc", 5, 5);
+    expectTheLanguageOfTheEquations({{"S", "<S>?a{n}(b{m}|c(){m})", "n == 2*m"}}, U"abc", 5, 5);
 }
 
 TEST_CASE(recognizersAgreeWithTheEquationsOnRandomRules)
@@ -112,6 +118,44 @@ TEST_CASE(recognizersAgreeWithTheEquationsOnRandomRules)
     }
     expectTrue(comparedCount > 300, std::format("most random rules compile ({} of 400)", comparedCount));
     expectTrue(countedByAVariableCount > 150, std::format("many of them count with variables ({})", countedByAVariableCount));
+}
+
+// The reader leaves out the calls that only give more ways to read a word (CallsToItself).
+TEST_CASE(recognizersAgreeWithTheEquationsOnAmbiguousRules)
+{
+    constexpr std::size_t maximumLength = 4;
+    RepeatableRandom random(27122026);
+    RandomRulesWriter writer(random);
+    int comparedCount = 0;
+    for (int trial = 0; trial < 300; ++trial) {
+        const TestedRules rules = writer.writeAmbiguousRules();
+        if (PatternTesting::compile(rules)) {
+            ++comparedCount;
+            expectTheLanguageOfTheEquations(rules, U"ab", maximumLength, static_cast<Integer>(maximumLength));
+        }
+    }
+    expectTrue(comparedCount > 250, std::format("most of these rules compile ({} of 300)", comparedCount));
+}
+
+// What the reader reads once, leaves out or writes in the place of a call is in these rules (docs/engine.md, section 3).
+TEST_CASE(recognizersAgreeWithTheEquationsOnViciousRules)
+{
+    constexpr std::size_t maximumLength = 4;
+    // An empty turn takes no character: a count may be more than the length, and another one twice as much.
+    constexpr Integer maximumValue = 2 * maximumLength + 1;
+    constexpr int trialsOfEach = 100;
+    RepeatableRandom random(28122026);
+    ViciousRulesWriter writer(random);
+    int comparedCount = 0;
+    for (int trial = 0; trial < trialsOfEach; ++trial) {
+        for (const TestedRules& rules : {writer.writeBranchesThatBeginAlike(), writer.writeCallsBetweenMarks(), writer.writeCountsAroundCalls(), writer.writeListsOfLists()}) {
+            if (PatternTesting::compile(rules)) {
+                ++comparedCount;
+                expectTheLanguageOfTheEquations(rules, U"ab", maximumLength, maximumValue);
+            }
+        }
+    }
+    expectTrue(comparedCount > 2 * trialsOfEach, std::format("most of these rules compile ({} of {})", comparedCount, 4 * trialsOfEach));
 }
 
 // S = T and T = (a|())(()[]|L|()), where L is a loop over the empty word followed by an alternative without branch: a reading
@@ -150,20 +194,35 @@ TEST_CASE(recognizersAgreeOnLongerWords)
 {
     RepeatableRandom random(24122026);
     RandomRulesWriter writer(random);
+    ViciousRulesWriter viciousWriter(random);
+    const auto writeRules = [&](int trial) {
+        switch (trial % 10) {
+        case 0: return viciousWriter.writeBranchesThatBeginAlike();
+        case 1: return viciousWriter.writeCallsBetweenMarks();
+        case 2: return viciousWriter.writeCountsAroundCalls();
+        case 3: return viciousWriter.writeListsOfLists();
+        case 4:
+        case 5: return viciousWriter.writeConditionsOnEveryCount();
+        case 6:
+        case 7: return writer.writeAmbiguousRules();
+        default: return writer.writeRules();
+        }
+    };
     int acceptedCount = 0;
-    for (int trial = 0; trial < 300; ++trial) {
-        const TestedRules rules = writer.writeRules();
+    for (int trial = 0; trial < 1000; ++trial) {
+        const TestedRules rules = writeRules(trial);
         if (!PatternTesting::compile(rules)) {
             continue;
         }
         const KernelPattern kernel = kernelOf(rules);
         const ReadingSteps steps = readingStepsOf(kernel, kernel.startRule);
+        WordReader reader(steps);
         for (int question = 0; question < 5; ++question) {
             const std::u32string word = randomWord(random, U"ab", 14);
             const bool expected = wordBelongsToRule(kernel, kernel.startRule, word);
-            expectTheAnswerOfBothRecognizers(expected, kernel, kernel.startRule, steps, word, std::source_location::current());
+            expectTheAnswerOfBothRecognizers(expected, kernel, kernel.startRule, reader, word, std::source_location::current());
             acceptedCount += expected ? 1 : 0;
         }
     }
-    expectTrue(acceptedCount > 100, std::format("some of these words are accepted ({})", acceptedCount));
+    expectTrue(acceptedCount > 200, std::format("some of these words are accepted ({})", acceptedCount));
 }

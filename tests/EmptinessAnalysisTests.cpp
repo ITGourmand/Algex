@@ -70,7 +70,7 @@ struct Assumptions {
     bool setWithoutCharacterMatches = false;
 };
 
-// Whether the expression matches a word under the valuation, as docs/theory.md defines it.
+// Whether the expression matches a word under the valuation, when these rules do and the others do not.
 bool matchesSomeWord(const KernelPattern& pattern, const Assumptions& assumptions, ExpressionIndex expression, const std::vector<Integer>& valuation)
 {
     const auto matches = [&](ExpressionIndex part) { return matchesSomeWord(pattern, assumptions, part, valuation); };

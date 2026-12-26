@@ -27,8 +27,14 @@ struct DecodedCharacter {
     std::size_t byteCount = 0;
 };
 
+[[nodiscard]] std::optional<DecodedCharacter> decodeLongUtf8CharacterAt(std::string_view text, std::size_t byteOffset);
+
 // The character encoded at byteOffset, or nothing when the bytes there are not well-formed UTF-8.
-[[nodiscard]] std::optional<DecodedCharacter> decodeUtf8CharacterAt(std::string_view text, std::size_t byteOffset);
+[[nodiscard]] inline std::optional<DecodedCharacter> decodeUtf8CharacterAt(std::string_view text, std::size_t byteOffset)
+{
+    const bool isOneByte = byteOffset < text.size() && static_cast<unsigned char>(text[byteOffset]) < 0x80;
+    return isOneByte ? DecodedCharacter{static_cast<unsigned char>(text[byteOffset]), 1} : decodeLongUtf8CharacterAt(text, byteOffset);
+}
 
 [[nodiscard]] std::optional<std::u32string> decodeUtf8(std::string_view text);
 

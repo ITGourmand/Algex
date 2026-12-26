@@ -78,7 +78,7 @@ inline ValuationSet valuationsInBoth(const ValuationSet& first, const ValuationS
 }
 
 // Fills, by increasing length of span, the table "the language of rule R holds word[begin, end)": the equations of
-// docs/semantics.md read on one word. For one length, the table is the least fixed point of the equations: it is
+// docs/engine.md read on one word. For one length, the table is the least fixed point of the equations: it is
 // refilled until it stops growing. Every turn is counted and nothing is left out because it could be, so that the
 // recognizers that do better can be compared with this one. It takes words of a few dozen characters.
 class WordAnalysis {

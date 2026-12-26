@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <format>
+#include <initializer_list>
 #include <iterator>
 #include <ranges>
 #include <source_location>
@@ -636,7 +637,9 @@ TEST_CASE(patternCanBeCopiedAndMoved)
     Pattern original = std::move(*compiled);
     const Pattern copy = original;
     const Pattern moved = std::move(original);
-    expectTrue(copy.accepts("aabb") && moved.accepts("aabb") && !copy.accepts("aab") && copy.show() == moved.show(), "both answer like the original");
+    for (const Pattern* pattern : std::initializer_list<const Pattern*>{&copy, &moved, &original, &*compiled}) {
+        expectTrue(pattern->accepts("aabb") && !pattern->accepts("aab") && pattern->show() == "a{n}b{n}\n", "each of them answers, those that were moved as well");
+    }
 }
 
 TEST_CASE(libraryVersionIsADottedNumber)

@@ -1,4 +1,4 @@
-// Algex for JavaScript: the classes of the C++ library, under the same names (docs/bindings.md).
+// Algex for JavaScript: the classes of the C++ library, under the same names (docs/guide.md, section 6).
 
 export {};
 

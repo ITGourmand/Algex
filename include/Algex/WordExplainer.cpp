@@ -61,7 +61,6 @@ private:
     using EndIndex = std::uint32_t;
 
     static constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
-    static constexpr char32_t endOfTheWord = std::numeric_limits<char32_t>::max();
 
     // The reading before this one in the same call and, when it waited for another call, the end of that one.
     struct Origin {
@@ -111,7 +110,7 @@ private:
     };
 
     struct CallAtAPosition {
-        std::size_t position = noPosition;
+        Position position = noPosition;
         CallIndex call = 0;
     };
 
@@ -128,7 +127,7 @@ private:
     void refuseTooManyReadings() const
     {
         const std::size_t byteCount = origins.size() * sizeof(Origin) + bytesOfTheCalls + readingsHere.byteCount() + readingsAfterTheCharacter.byteCount();
-        if (origins.size() > limits.mostReadings || byteCount > limits.mostBytes) {
+        if (origins.size() > limits.mostReadings || readingsSentOn > limits.mostReadingsSentOn || byteCount > limits.mostBytes) {
             throw TooManyReadings("Algex: there are too many ways to read this word for an explanation");
         }
     }
@@ -177,9 +176,7 @@ private:
 
     static void add(Readings& readings, std::vector<Origin>& originsOfTheReadings, CallIndex call, PlaceIndex place, std::span<const AllowedValues> counts, Origin origin)
     {
-        const std::size_t readingCountBefore = readings.size();
-        readings.add(call, place, counts);
-        if (readings.size() > readingCountBefore) {
+        if (readings.add(call, place, counts)) {
             originsOfTheReadings.push_back(origin);
         }
     }
@@ -281,6 +278,7 @@ private:
     void goOn(const ReadingThatWaits& waiting, CallIndex ended)
     {
         const PlaceIndex next = calls[ended].begin == position ? waiting.nextAfterTheEmptyWord : waiting.next;
+        ++readingsSentOn;
         add(readingsHere, origins, waiting.call, next, waiting.counts, {waiting.reading, calls[ended].lastEnd});
     }
 
@@ -595,6 +593,7 @@ private:
     std::vector<OpenCall> calls;
     std::vector<CallAtAPosition> lastCallOf;
     std::vector<EndOfACall> ends;
+    std::size_t readingsSentOn = 0;
     // With the readings that wait in them, and the values that they ended with.
     std::size_t bytesOfTheCalls = 0;
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Algex/CharacterSet.hpp"
+#include "Algex/Integer.hpp"
 #include "Algex/LinearExpression.hpp"
 #include "Algex/Overloaded.hpp"
 
@@ -10,7 +11,7 @@
 #include <variant>
 #include <vector>
 
-// The kernel of the language, as docs/semantics.md defines it: five expressions, linear conditions, rules.
+// The kernel of the language, as docs/engine.md defines it: five expressions, linear conditions, rules.
 // Everything the notation of rules offers beyond that is translated to these structures (KernelTranslator).
 
 namespace Algex {
@@ -65,6 +66,17 @@ struct Negation {
 
 using KernelCondition = std::variant<AtMostZero, Conjunction, Disjunction, Negation>;
 
+// A variable that stands for  dividend % divisor. The condition of its rule says so: it is less than the divisor, and
+// dividend == divisor × quotient + variable.
+struct Remainder {
+    VariableIndex variable = 0;
+    LinearExpression dividend;
+    Integer divisor = 1;
+    // One variable or, when the dividend may be negative, two whose difference is the quotient. The condition says nothing
+    // else of them.
+    std::vector<VariableIndex> quotient;
+};
+
 // A rule is a scope: its variables take one value per call, chosen so that the condition holds.
 struct KernelRule {
     std::string name;
@@ -72,6 +84,9 @@ struct KernelRule {
     ExpressionIndex body = 0;
     ConditionIndex condition = 0;
     std::vector<std::string> variableNames;
+    // Those that the condition defines. A dividend may hold the remainders that come before it. They add nothing to the
+    // meaning of the rule: they spare whoever asks about the condition from finding them again.
+    std::vector<Remainder> remainders = {};
 };
 
 // Expressions and conditions are immutable once added, refer only to earlier ones, and can be shared inside a rule.

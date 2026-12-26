@@ -1,4 +1,5 @@
 #include "Algex/Algex.hpp"
+#include "tools/LanguageEnumeration.hpp"
 #include "tools/PatternTesting.hpp"
 
 #include <algorithm>
@@ -11,7 +12,8 @@
 #include <utility>
 #include <vector>
 
-// What docs/ and README.md show, checked: a change that makes one of these tests fail makes a document wrong.
+// What README.md and docs/ show, checked in the order of the documents: a change that makes one of these tests fail makes a
+// document wrong.
 
 using namespace Algex;
 using PatternTesting::compiled;
@@ -27,7 +29,20 @@ using PatternTesting::warningsOf;
 using Testing::expectEqual;
 using Testing::expectTrue;
 
-// ─── README.md ───────────────────────────────────────────────────────────────
+namespace {
+
+// The rules of the first example, which most of the others ask about.
+struct Report {
+    Rule word{"Word", R"(\w+)"};
+    Rule bar{"Bar", R"(\[={n}-{m}\])", "n + m == 10"};
+    Rule comment{"Comment", R"(#[^\n]*\n)"};
+    Rules line{"Line", R"(<Word>: <Bar>\n)", word, bar};
+    Rules report{"Report", "(<Line>|<Comment>)*", line, comment};
+};
+
+}
+
+// ─── README.md ────────────────────────────────────────────────────────────────
 
 TEST_CASE(documentedReadmeTableOfThreeRules)
 {
@@ -39,191 +54,19 @@ TEST_CASE(documentedReadmeTableOfThreeRules)
     expectRefused({{"SUM", "a{n}b{m}a{p}", "p == n + m"}}, {"aaa", "abaaa"});
 }
 
-TEST_CASE(documentedReadmePatternWithoutName)
+TEST_CASE(documentedReadmeExample)
 {
-    const auto pattern = Pattern::compile("a{n}b{m}a{p}", "p == n + m");
-    expectTrue(pattern.has_value() && std::format("{}", pattern->warnings()).empty(), "accepted, and nothing is printed when there is no warning");
-    expectTrue(pattern->accepts("aabaaa") && !pattern->accepts("aabaa"), "the two words of the example");
-    expectEqual(pattern->show(), "a{n}b{m}a{p} where p == n + m\n");
-    expectEqual(pattern->_show(), "a{n}b{m}a{p} where -n - m + p <= 0 and n + m - p <= 0\n");
-}
-
-TEST_CASE(documentedReadmeExplanationOfAPatternWithoutName)
-{
-    const Pattern pattern = compiled({"a{n}b{m}a{p}", "p == n + m"});
-    expectEqual(pattern.explain("aabaaa"), "accepted\n    the pattern \"aabaaa\" with n = 2, m = 1, p = 3\n");
-    expectEqual(pattern.explain("aabaa"),
-        "refused at column 6: the word cannot end here\n"
-        "    aabaa\n"
-        "         ^\n"
-        "    the pattern read \"aabaa\" with n = 2, m = 1, p = 2: p == n + m does not hold\n"
-        "    the pattern with n = 2, m = 1 expects `a`\n");
-}
-
-TEST_CASE(documentedReadmeExamplesOfWords)
-{
-    const auto address = Pattern::compile(R"(\w+@\w+\.(com|org))");
-    expectTrue(address->generate(3) == std::vector<std::string>{"a@a.com", "a@a.org", "a@b.com"}, "the first ones");
-    expectTrue(address->generate(3, 6) == std::vector<std::string>{"sUJvoTS@DV6w.com", "z@AlNGmG.org", "pp@N.com"}, "drawn with seed 6");
-    expectEqual(compiled("[ab]{1,2}").generate(100).size(), std::size_t{6});
-    expectTrue(compiled({"a{n}", "n == 1000000"}).generate(1, 1) == std::vector{std::string(1'000'000, 'a')}, "a draw writes a million letters at once");
-}
-
-TEST_CASE(documentedReadmeReport)
-{
-    Rule word("Word", R"(\w+)");
-    Rule comment("Comment", R"(#[^\n]*\n)");
-    Rule bar("Bar",
-        R"(\[)"           // opening bracket
-        R"(={n}-{m})"     // n signs "=", then m signs "-"
-        R"(\])",          // closing bracket
-        "n + m == 10");
-
-    Rules line("Line", R"(<Word>: <Bar>\n)", word, bar);
-    Rules report("Report", "(<Line>|<Comment>)*", line, comment);
-
-    auto pattern = Pattern::compile(report);
+    const auto pattern = Pattern::compile(Report().report);
     expectTrue(pattern.has_value() && pattern->warnings().empty(), "the report compiles without a warning");
-    expectTrue(pattern->accepts("# build status\ncpu: [=======---]\ndisk: [==--------]\n"), "the report of the example");
-    expectTrue(!pattern->accepts("ram: [=====----]\n"), "5 + 4 is not 10");
-
-    expectEqual(pattern->explain("# build status\ncpu: [=======---]\n"),
-        "accepted\n"
-        "    Report \"# build status\\ncpu: [=======---]\\n\"\n"
-        "      Comment \"# build status\\n\"\n"
-        "      Line \"cpu: [=======---]\\n\"\n"
-        "        Word \"cpu\"\n"
-        "        Bar \"[=======---]\" with n = 7, m = 3\n");
+    expectTrue(pattern->accepts("# build status\ncpu: [=======---]\n"), "the report of the example");
     expectEqual(pattern->explain("ram: [=====----]\n"),
         "refused at line 1, column 17: `\\n` cannot come here\n"
         "    ram: [=====----]\n"
         "                    ^\n"
         "    Bar from column 6 read \"[=====----]\" with n = 5, m = 4: n + m == 10 does not hold\n");
-    expectEqual(pattern->explain("ram : [=======---]\n"),
-        "refused at line 1, column 4: ` ` cannot come here\n"
-        "    ram : [=======---]\n"
-        "       ^\n"
-        "    Word expects `\\w`\n"
-        "    Line expects `:`\n");
-
-    bar.setCondition("n + m == 20");
-    pattern = Pattern::compile(report);
-    expectTrue(pattern->accepts("cpu: [==============------]\n"), "the report refers to bar: it follows");
-    expectEqual(pattern->show(),
-        "Report = (<Line>|<Comment>)*\n"
-        "  Line = <Word>: <Bar>\\n\n"
-        "    Word = \\w+\n"
-        "    Bar = \\[={n}-{m}\\] where n + m == 20\n"
-        "  Comment = #[^\\n]*\\n\n");
-
-    Rules reportThatCallsWord("Report", "(<Line>|<Comment>|<Word>)*", line, comment);
-    expectDiagnosticAt(refusalsOf(Pattern::compile(reportThatCallsWord)), "expression of rule Report, column 19",
-        "rule Word is not defined: Report was not given a rule of that name");
-    expectTrue(Pattern::compile(Rules("S", R"(\(<S>\)<S>|())"))->accepts("(())()"), "a rule that calls itself is a Rules that was given nothing");
-
-    comment.setName("Remark");
-    const auto renamed = Pattern::compile(report);
-    expectTrue(!renamed && renamed.error()[0].message == "rule Comment is not defined: Report was not given a rule of that name",
-        "the next compilation says that the old name is not defined");
 }
 
-TEST_CASE(documentedReadmeLifetimeOfTheRules)
-{
-    const Rules writtenInPlace("Line", "<Word>;", Rule("Word", "[a-z]+"));
-    expectTrue(Pattern::compile(writtenInPlace)->accepts("abc;") && !Pattern::compile(writtenInPlace)->accepts("abc"), "a rule may be written in place");
-    const auto lineOfRulesThatAreGone = [] {
-        const Rule word("Word", "[a-z]+");
-        return Rules("Line", "<Word>;", word);
-    };
-    expectTrue(Pattern::compile(lineOfRulesThatAreGone())->accepts("abc;"), "a function may build its rules and return the Rules that calls them");
-}
-
-TEST_CASE(documentedReadmeMessages)
-{
-    Rule line("Line", "a{n}b{n};");
-    Rules lines("Lines", "Line*", line);
-    const std::source_location here = std::source_location::current();
-    const auto pattern = Pattern::compile(lines, here);
-    expectEqual(std::format("{}", pattern->warnings()),
-        prefixOf(here, "warning") + "expression of rule Lines, column 1: `Line` is the name of a rule: write <Line> to call it\n    Line*\n    ^^^^\n" + prefixOf(here, "warning")
-            + "rule Line is never used: Lines is given it and never calls it\n");
-    expectTrue(pattern->accepts("Lin") && pattern->accepts("Line") && pattern->accepts("Lineee"), "the words of the example");
-
-    lines.setExpression("<Lnie>*");
-    const auto refused = Pattern::compile(lines, here);
-    expectEqual(std::format("{}", refused.error()),
-        prefixOf(here, "error") + "expression of rule Lines, column 1: rule Lnie is not defined: Lines was not given a rule of that name\n    <Lnie>*\n    ^^^^^^\n");
-
-    line.setExpression("a{n}");
-    line.setCondition("n > 0 && n < 5");
-    expectEqual(std::format("{}", Pattern::compile(line, here).error()),
-        prefixOf(here, "error") + "condition of rule Line, column 7: `&&` has no meaning in a condition; write `and` to join two conditions\n    n > 0 && n < 5\n          ^^\n");
-
-    const Rule group("Group", R"(\[<Group>\])");
-    expectEqual(std::format("{}", Pattern::compile(group, here)->warnings()),
-        prefixOf(here, "warning") + "rule Group matches no word: every way through it calls <Group> again; a rule that calls itself needs a way that does not\n");
-    expectTrue(Pattern::compile(Rule("Group", R"(\[<Group>*\])"))->warnings().empty(), "zero turns end the recursion");
-}
-
-TEST_CASE(documentedReadmeWaysToWriteAnExpression)
-{
-    expectAccepted("ab*", {"a", "abbb"});
-    expectRefused("ab*", {"abab"});
-    expectAccepted("a b", {"a b"});
-    expectRefused("a b", {"ab"});
-    expectAccepted("(a+)?", {"", "aaa"});
-    expectAccepted(R"(\^\$)", {"^$"});
-    expectAccepted({"a{n}b{m}", "n % 3 == 1 and not (m < n or m == 7)"}, {"ab", "abb", "aaaabbbb"});
-    expectRefused({"a{n}b{m}", "n % 3 == 1 and not (m < n or m == 7)"}, {"aab", "a", "abbbbbbb"});
-}
-
-// ─── docs/explanations.md ────────────────────────────────────────────────────
-
-TEST_CASE(documentedExplanationsOfARefusal)
-{
-    const Pattern report = compiled({{"Report", "(<Line>|<Comment>)*"}, {"Line", R"(<Word>: <Bar>\n)"}, {"Word", R"(\w+)"}, {"Bar", R"(\[={n}-{m}\])", "n + m == 10"}, {"Comment", R"(#[^\n]*\n)"}});
-    expectEqual(report.explain("cpu: [=======---]\nram : [==========]\n"),
-        "refused at line 2, column 4: ` ` cannot come here\n"
-        "    ram : [==========]\n"
-        "       ^\n"
-        "    Word from column 1 expects `\\w`\n"
-        "    Line from column 1 expects `:`\n");
-    expectEqual(report.explain("cpu: [===========]\n"),
-        "refused at line 1, column 17: `=` cannot come here\n"
-        "    cpu: [===========]\n"
-        "                    ^\n"
-        "    Bar from column 6 with n >= 11: n + m == 10 cannot hold\n"
-        "    Bar from column 6 with n = 10, m = 0 expects `]`\n");
-}
-
-// ─── docs/semantics.md ───────────────────────────────────────────────────────
-
-TEST_CASE(documentedConsequencesOfTheEquations)
-{
-    expectAccepted({{"Lines", "<Line>*"}, {"Line", "a{n}b{n};"}}, {"ab;aabb;"});
-    expectAccepted({"a{n}b{m}a{p}", "p == n + m"}, {"aaaa"});
-    expectRefused({"a{n}b{m}a{p}", "p == n + m"}, {"aaa"});
-    expectAccepted("(a{n}|x)c{n}", {"xccc"});
-    expectAccepted({"(a|()){n}", "n == 3"}, {"", "a", "aa", "aaa"});
-    expectRefused({"(a|()){n}", "n == 3"}, {"aaaa"});
-    expectAccepted({{"S", "<S>a|b"}}, {"b", "baa"});
-    expectRefused({{"A", "<A>"}}, {"", "a"});
-    expectRefused("a{n}b{n}c{n}", {"aabbc"});
-    expectRefused({{"S", R"(\(<S>\)<S>|())"}}, {"(()"});
-}
-
-TEST_CASE(documentedSumIsContextFree)
-{
-    const Pattern withCondition = compiled({{"SUM", "a{n}b{m}a{p}", "p == n + m"}});
-    const Pattern withRecursionOnly = compiled({{"SUM", "a<SUM>a|<T>"}, {"T", "b<T>a|()"}});
-    for (const std::string_view word : {"", "aa", "ba", "aabaaa", "abbaaa", "a", "aaa", "ab", "aabaa", "abab"}) {
-        expectTrue(withCondition.accepts(word) == withRecursionOnly.accepts(word), "the condition and the recursion define the same language");
-    }
-    expectAccepted("a{n}b{m}c{n}d{m}", {"aabccd", "abbcdd"});
-    expectRefused("a{n}b{m}c{n}d{m}", {"aabcdd"});
-}
-
-// ─── docs/syntax.md ──────────────────────────────────────────────────────────
+// ─── docs/guide.md, section 1 ─────────────────────────────────────────────────
 
 TEST_CASE(documentedWayToShowARule)
 {
@@ -276,6 +119,70 @@ TEST_CASE(documentedNamesBelongToTheRulesThatIsGivenThem)
     expectEqual(Pattern::compile(oneLevelTooDeep)->_show(), "Line = <Key>: <Word>\nKey = <Word>\nWord = <Word#1>\nWord#1 = [a-z]{#1} where -#1 + 1 <= 0\n");
 }
 
+TEST_CASE(documentedNamesOfRulesThatShareANameTwoLevelsDeep)
+{
+    Rule lower("Word", "[a-z]+");
+    Rule digits("Word", "[0-9]+");
+    Rules keyOfSection("Key", "<Word>", lower);
+    Rules keyOfEntry("Key", "<Word>", digits);
+    Rules section("Section", "<Key>", keyOfSection);
+    Rules entry("Entry", "<Key>", keyOfEntry);
+    Rules file("File", "<Section>=<Entry>", section, entry);
+    const auto pattern = Pattern::compile(file);
+    expectTrue(pattern && pattern->accepts("abc=123") && !pattern->accepts("123=abc"), "each Key calls its own Word");
+    expectEqual(pattern->_show(),
+        "File = <Section>=<Entry>\n"
+        "Section = <File.Section.Key>\n"
+        "File.Section.Key = <File.Section.Key.Word>\n"
+        "File.Section.Key.Word = <File.Section.Key.Word#1>\n"
+        "Entry = <File.Entry.Key>\n"
+        "File.Entry.Key = <File.Entry.Key.Word>\n"
+        "File.Entry.Key.Word = <File.Entry.Key.Word#1>\n"
+        "File.Section.Key.Word#1 = [a-z]{#1} where -#1 + 1 <= 0\n"
+        "File.Entry.Key.Word#1 = \\d{#1} where -#1 + 1 <= 0\n");
+}
+
+TEST_CASE(documentedRulesAreReferredTo)
+{
+    Report rules;
+    rules.bar.setCondition("n + m == 20");
+    const auto pattern = Pattern::compile(rules.report);
+    expectTrue(pattern->accepts("cpu: [==============------]\n"), "the report refers to bar: it follows");
+    expectEqual(pattern->show(),
+        "Report = (<Line>|<Comment>)*\n"
+        "  Line = <Word>: <Bar>\\n\n"
+        "    Word = \\w+\n"
+        "    Bar = \\[={n}-{m}\\] where n + m == 20\n"
+        "  Comment = #[^\\n]*\\n\n");
+
+    rules.comment.setName("Remark");
+    expectDiagnosticAt(refusalsOf(Pattern::compile(rules.report)), "expression of rule Report, column 9", "rule Comment is not defined: Report was not given a rule of that name");
+    expectTrue(pattern->accepts("# a comment\n"), "what was compiled does not change");
+}
+
+TEST_CASE(documentedLifetimeOfTheRules)
+{
+    const Rules writtenInPlace("Line", "<Word>;", Rule("Word", "[a-z]+"));
+    expectTrue(Pattern::compile(writtenInPlace)->accepts("abc;") && !Pattern::compile(writtenInPlace)->accepts("abc"), "a rule may be written in place");
+    const auto lineOfRulesThatAreGone = [] {
+        const Rule word("Word", "[a-z]+");
+        return Rules("Line", "<Word>;", word);
+    };
+    expectTrue(Pattern::compile(lineOfRulesThatAreGone())->accepts("abc;"), "a function may build its rules and return the Rules that calls them");
+}
+
+TEST_CASE(documentedAssignmentsToARule)
+{
+    Rule word("Word", "[a-z]+");
+    const Rules line("Line", "<Word>", word);
+    word = Rule("Word", "[0-9]+");
+    expectTrue(Pattern::compile(line)->accepts("123"), "assigning to a rule changes it");
+    Rule other("Word", "[A-Z]+");
+    const Rules otherLine("Line", "<Word>", other);
+    word = std::move(other);
+    expectTrue(Pattern::compile(line)->accepts("123") && Pattern::compile(otherLine)->accepts("ABC"), "a rule that was given moves as itself, and the one it replaces stays with its Rules");
+}
+
 TEST_CASE(documentedShowOfRulesThatCallEachOther)
 {
     Rules factor("F", R"(\(<E>\)|[0-9])");
@@ -292,10 +199,15 @@ TEST_CASE(documentedShowOfRulesThatCallEachOther)
         "        \u2026\n");
 }
 
+// ─── docs/guide.md, section 2 ─────────────────────────────────────────────────
+
 TEST_CASE(documentedWaysToWriteWhatARuleMatches)
 {
+    expectAccepted("a b", {"a b"});
+    expectRefused("a b", {"ab"});
     expectAccepted("ab*|c", {"a", "abbb", "c"});
     expectRefused("ab*|c", {"ac", "bc", "abab"});
+    expectAccepted("(a+)?", {"", "aaa"});
     expectAccepted("(x{2}){3}", {"xxxxxx"});
     expectRefused("(x{2}){3}", {"xxxxx"});
     expectAccepted("...", {"a\nb"});
@@ -313,9 +225,15 @@ TEST_CASE(documentedWaysToWriteWhatARuleMatches)
     expectAccepted("[ \n]a", {" a", "\na"});
     expectAccepted("\u00E9{n}e{n}", {"", "\u00E9e", "\u00E9\u00E9ee"});
     expectRefused("\u00E9{n}e{n}", {"\u00E9ee", "\u00E9\u00E9"});
-    expectAccepted(R"(\u{E9}\.\(\<\\\ )", {"\u00E9.(<\\ "});
+    expectAccepted(R"(\u{E9}\.\(\<\\\ \^\$)", {"\u00E9.(<\\ ^$"});
     expectAccepted("a{n}b{ 2*n + 1 }", {"b", "abbb"});
     expectEqual(kernelTextOf("a{ 2*n + 1 }(){n}"), kernelTextOf("a{2*n+1}(){n}"));
+}
+
+TEST_CASE(documentedSpacesAreCharacters)
+{
+    expectAccepted({{"Line", "<Word>: <Word>"}, {"Word", "[a-z]+"}}, {"key: value"});
+    expectRefused({{"Line", "<Word>: <Word>"}, {"Word", "[a-z]+"}}, {"key:value", "key : value"});
 }
 
 TEST_CASE(documentedRefusalOfWhatARegularExpressionWouldAccept)
@@ -340,12 +258,16 @@ TEST_CASE(documentedRefusalOfWhatARegularExpressionWouldAccept)
     expectAccepted(R"(\0[\0-\t]\u{1B})", {std::string_view("\0\t\x1B", 3)});
 }
 
+// ─── docs/guide.md, section 3 ─────────────────────────────────────────────────
+
 TEST_CASE(documentedCountsAndConditions)
 {
     expectAccepted("a{n}b{n}", {"", "aabb"});
     expectRefused("a{n}b{n}", {"aab"});
     expectAccepted({"a{n}b{m}", "0 < n <= m"}, {"ab", "abb"});
     expectRefused({"a{n}b{m}", "0 < n <= m"}, {"b", "aab"});
+    expectAccepted({"a{n}b{m}", "n % 3 == 1 and not (m < n or m == 7)"}, {"ab", "abb", "aaaabbbb"});
+    expectRefused({"a{n}b{m}", "n % 3 == 1 and not (m < n or m == 7)"}, {"aab", "a", "abbbbbbb"});
     expectAccepted({"a{n}b{m}c{p}", "p == n - m"}, {"aabc", "ab"});
     expectRefused({"a{n}b{m}c{p}", "p == n - m"}, {"abb", "b"});
     expectAccepted({"a{n}b{m}", "(n - m) % 2 == 1"}, {"a", "b", "abb", "aab", "abbbb"});
@@ -362,30 +284,6 @@ TEST_CASE(documentedRuleOfItsOwn)
     const TestedRules lines{{"Lines", "<Line>*"}, {"Line", "a{n}b{n};"}};
     expectAccepted(lines, {"", "ab;aabb;"});
     expectRefused(lines, {"ab;aab;", "ab"});
-}
-
-TEST_CASE(documentedTranslations)
-{
-    expectEqual(kernelTextOf({{"A", "a?"}}), "A = a|()\n");
-    expectEqual(kernelTextOf({{"A", "(ab)*"}}), "A = <A#1>\nA#1 = (ab){#1}\n");
-    expectEqual(kernelTextOf("(ab)*"), "<#1>\n#1 = (ab){#1}\n");
-    expectEqual(kernelTextOf({{"A", "[a-z]+"}}), "A = <A#1>\nA#1 = [a-z]{#1} where -#1 + 1 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{3}"}}), "A = <A#1>\nA#1 = a{#1} where -#1 + 3 <= 0 and #1 - 3 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{2,}"}}), "A = <A#1>\nA#1 = a{#1} where -#1 + 2 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{,4}"}}), "A = <A#1>\nA#1 = a{#1} where #1 - 4 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{2,4}"}}), "A = <A#1>\nA#1 = a{#1} where -#1 + 2 <= 0 and #1 - 4 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "(a{n}b){3}"}}), "A = a{n}ba{n}ba{n}b\n");
-    expectEqual(kernelTextOf({{"A", "(a{n}b){1,3}"}}), "A = a{n}b(a{n}b|())(a{n}b|())\n");
-    expectEqual(kernelTextOf({{"A", "a{n}b{2*n+1}"}}), "A = a{n}b{#1} where 2*n - #1 + 1 <= 0 and -2*n + #1 - 1 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{n}b{n,}"}}), "A = a{n}b{#1} where n - #1 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{n}b{,n}"}}), "A = a{n}b{#1} where -n + #1 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{n}b{n,m}c{m}"}}), "A = a{n}b{#1}c{m} where n - #1 <= 0 and -m + #1 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{n}b{m}", "n <= m"}}), "A = a{n}b{m} where n - m <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{n}b{m}", "n < m"}}), "A = a{n}b{m} where n - m + 1 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{n}b{m}", "n == m"}}), "A = a{n}b{m} where n - m <= 0 and -n + m <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{n}b{m}", "n != m"}}), "A = a{n}b{m} where n - m + 1 <= 0 or -n + m + 1 <= 0\n");
-    expectEqual(kernelTextOf({{"A", "a{n}", "n % 3 == 1"}}),
-        "A = a{n}(){#1}(){#2} where #1 - 1 <= 0 and -#1 + 1 <= 0 and n - #1 - 3*#2 <= 0 and -n + #1 + 3*#2 <= 0 and #1 - 2 <= 0\n");
 }
 
 TEST_CASE(documentedRefusals)
@@ -413,6 +311,91 @@ TEST_CASE(documentedWaysOutOfARefusal)
     expectRefused({{"Coins", "a{n}(){q}(){r}", "n == 3*q + 5*r"}}, {"a", "aa", "aaaa", "aaaaaaa"});
     expectAccepted({{"A", "a{n}x|<B>"}, {"B", "a{n}b{n-2}"}}, {"ax", "aa", "aaab"});
     expectRefused({{"A", "a{n}x|<B>"}, {"B", "a{n}b{n-2}"}}, {"ab", "a"});
+}
+
+// ─── docs/guide.md, section 4 ─────────────────────────────────────────────────
+
+TEST_CASE(documentedPatternWithoutName)
+{
+    const auto pattern = Pattern::compile("a{n}b{m}a{p}", "p == n + m");
+    expectTrue(pattern.has_value() && std::format("{}", pattern->warnings()).empty(), "accepted, and nothing is printed when there is no warning");
+    expectTrue(pattern->accepts("aabaaa") && !pattern->accepts("aabaa"), "the two words of the example");
+    expectEqual(pattern->show(), "a{n}b{m}a{p} where p == n + m\n");
+    expectEqual(pattern->_show(), "a{n}b{m}a{p} where -n - m + p <= 0 and n + m - p <= 0\n");
+}
+
+TEST_CASE(documentedExplanationsOfAReport)
+{
+    const Pattern pattern = *Pattern::compile(Report().report);
+    expectEqual(pattern.explain("# build status\ncpu: [=======---]\n"),
+        "accepted\n"
+        "    Report \"# build status\\ncpu: [=======---]\\n\"\n"
+        "      Comment \"# build status\\n\"\n"
+        "      Line \"cpu: [=======---]\\n\"\n"
+        "        Word \"cpu\"\n"
+        "        Bar \"[=======---]\" with n = 7, m = 3\n");
+    expectEqual(pattern.explain("cpu: [===========]\n"),
+        "refused at line 1, column 17: `=` cannot come here\n"
+        "    cpu: [===========]\n"
+        "                    ^\n"
+        "    Bar from column 6 with n >= 11: n + m == 10 cannot hold\n"
+        "    Bar from column 6 with n = 10, m = 0 expects `]`\n");
+    expectEqual(pattern.explain("cpu: [=======---]\nram : [==========]\n"),
+        "refused at line 2, column 4: ` ` cannot come here\n"
+        "    ram : [==========]\n"
+        "       ^\n"
+        "    Word from column 1 expects `\\w`\n"
+        "    Line from column 1 expects `:`\n");
+}
+
+TEST_CASE(documentedExplanationOfAPatternWithoutName)
+{
+    const Pattern pattern = compiled({"a{n}b{m}a{p}", "p == n + m"});
+    expectEqual(pattern.explain("aabaaa"), "accepted\n    the pattern \"aabaaa\" with n = 2, m = 1, p = 3\n");
+    expectEqual(pattern.explain("aabaa"),
+        "refused at column 6: the word cannot end here\n"
+        "    aabaa\n"
+        "         ^\n"
+        "    the pattern read \"aabaa\" with n = 2, m = 1, p = 2: p == n + m does not hold\n"
+        "    the pattern with n = 2, m = 1 expects `a`\n");
+}
+
+TEST_CASE(documentedTextsThatMatch)
+{
+    const auto address = Pattern::compile(R"(\w+@\w+\.(com|org))");
+    expectTrue(address->generate(3) == std::vector<std::string>{"a@a.com", "a@a.org", "a@b.com"}, "the first ones");
+    expectTrue(address->generate(3, 6) == std::vector<std::string>{"sUJvoTS@DV6w.com", "z@AlNGmG.org", "pp@N.com"}, "drawn with seed 6");
+    expectEqual(compiled("[ab]{1,2}").generate(100).size(), std::size_t{6});
+    expectTrue(compiled({"a{n}", "n == 1000000"}).generate(1, 1) == std::vector{std::string(1'000'000, 'a')}, "a draw writes a million letters at once");
+}
+
+// ─── docs/guide.md, section 5 ─────────────────────────────────────────────────
+
+TEST_CASE(documentedMessages)
+{
+    Rule line("Line", "a{n}b{n};");
+    Rules lines("Lines", "Line*", line);
+    const std::source_location here = std::source_location::current();
+    const auto pattern = Pattern::compile(lines, here);
+    expectEqual(std::format("{}", pattern->warnings()),
+        prefixOf(here, "warning") + "expression of rule Lines, column 1: `Line` is the name of a rule: write <Line> to call it\n    Line*\n    ^^^^\n" + prefixOf(here, "warning")
+            + "rule Line is never used: Lines is given it and never calls it\n");
+    expectTrue(pattern->accepts("Lin") && pattern->accepts("Line") && pattern->accepts("Lineee"), "the words of the example");
+
+    lines.setExpression("<Lnie>*");
+    const auto refused = Pattern::compile(lines, here);
+    expectEqual(std::format("{}", refused.error()),
+        prefixOf(here, "error") + "expression of rule Lines, column 1: rule Lnie is not defined: Lines was not given a rule of that name\n    <Lnie>*\n    ^^^^^^\n");
+
+    line.setExpression("a{n}");
+    line.setCondition("n > 0 && n < 5");
+    expectEqual(std::format("{}", Pattern::compile(line, here).error()),
+        prefixOf(here, "error") + "condition of rule Line, column 7: `&&` has no meaning in a condition; write `and` to join two conditions\n    n > 0 && n < 5\n          ^^\n");
+
+    const Rule group("Group", R"(\[<Group>\])");
+    expectEqual(std::format("{}", Pattern::compile(group, here)->warnings()),
+        prefixOf(here, "warning") + "rule Group matches no word: every way through it calls <Group> again; a rule that calls itself needs a way that does not\n");
+    expectTrue(Pattern::compile(Rule("Group", R"(\[<Group>*\])"))->warnings().empty(), "zero turns end the recursion");
 }
 
 TEST_CASE(documentedWarnings)
@@ -461,43 +444,6 @@ TEST_CASE(documentedInvisibleCharacter)
     expectEqual(pattern.warnings().size(), std::size_t{1});
     expectDiagnosticAt(pattern.warnings(), "expression of rule Line, column 8", "a no-break space (U+00A0) stands here, where it cannot be seen; write \\u{A0} if it is meant");
     expectTrue(!pattern.accepts("key: value") && pattern.accepts("key:\u00A0value"), "the two spaces are two characters");
-}
-
-// ─── docs/decisions.md ───────────────────────────────────────────────────────
-
-TEST_CASE(documentedAssignmentsToARule)
-{
-    Rule word("Word", "[a-z]+");
-    const Rules line("Line", "<Word>", word);
-    word = Rule("Word", "[0-9]+");
-    expectTrue(Pattern::compile(line)->accepts("123"), "assigning to a rule changes it");
-    Rule other("Word", "[A-Z]+");
-    const Rules otherLine("Line", "<Word>", other);
-    word = std::move(other);
-    expectTrue(Pattern::compile(line)->accepts("123") && Pattern::compile(otherLine)->accepts("ABC"), "a rule that was given moves as itself, and the one it replaces stays with its Rules");
-}
-
-TEST_CASE(documentedNamesOfRulesThatShareANameTwoLevelsDeep)
-{
-    Rule lower("Word", "[a-z]+");
-    Rule digits("Word", "[0-9]+");
-    Rules keyOfSection("Key", "<Word>", lower);
-    Rules keyOfEntry("Key", "<Word>", digits);
-    Rules section("Section", "<Key>", keyOfSection);
-    Rules entry("Entry", "<Key>", keyOfEntry);
-    Rules file("File", "<Section>=<Entry>", section, entry);
-    const auto pattern = Pattern::compile(file);
-    expectTrue(pattern && pattern->accepts("abc=123") && !pattern->accepts("123=abc"), "each Key calls its own Word");
-    expectEqual(pattern->_show(),
-        "File = <Section>=<Entry>\n"
-        "Section = <File.Section.Key>\n"
-        "File.Section.Key = <File.Section.Key.Word>\n"
-        "File.Section.Key.Word = <File.Section.Key.Word#1>\n"
-        "Entry = <File.Entry.Key>\n"
-        "File.Entry.Key = <File.Entry.Key.Word>\n"
-        "File.Entry.Key.Word = <File.Entry.Key.Word#1>\n"
-        "File.Section.Key.Word#1 = [a-z]{#1} where -#1 + 1 <= 0\n"
-        "File.Entry.Key.Word#1 = \\d{#1} where -#1 + 1 <= 0\n");
 }
 
 TEST_CASE(documentedRulesThatCallThemselves)
@@ -552,24 +498,61 @@ TEST_CASE(documentedRulesThatMatchNoWord)
     expectTrue(Pattern::compile("a{n}b{m}", "1000003*n == 999983*m + 1")->warnings().empty(), "a question beyond the budget of the solver gets no answer");
 }
 
-TEST_CASE(documentedTableWithAFixedNumberOfRows)
+// ─── docs/engine.md, section 1 ────────────────────────────────────────────────
+
+TEST_CASE(documentedConsequencesOfTheEquations)
 {
-    const TestedRules table{{"Table", "(<Cell>{c}<Last>){3}"}, {"Cell", R"(\w+,)"}, {"Last", R"(\w+\n)"}};
-    expectAccepted(table, {"a,b,c\nd,e,f\ng,h,i\n", "a,b\nc,d\ne,f\n", "a\nb\nc\n"});
-    expectRefused(table, {"a,b\nc\ne,f\n", "a,b\nc,d\n"});
+    expectAccepted({{"Lines", "<Line>*"}, {"Line", "a{n}b{n};"}}, {"ab;aabb;"});
+    expectAccepted({"a{n}b{m}a{p}", "p == n + m"}, {"aaaa"});
+    expectRefused({"a{n}b{m}a{p}", "p == n + m"}, {"aaa"});
+    expectAccepted("(a{n}|x)c{n}", {"xccc"});
+    expectAccepted({"(a|()){n}", "n == 3"}, {"", "a", "aa", "aaa"});
+    expectRefused({"(a|()){n}", "n == 3"}, {"aaaa"});
+    expectAccepted({{"S", "<S>a|b"}}, {"b", "baa"});
+    expectRefused({{"A", "<A>"}}, {"", "a"});
+    expectRefused("a{n}b{n}c{n}", {"aabbc"});
+    expectRefused({{"S", R"(\(<S>\)<S>|())"}}, {"(()"});
 }
 
-TEST_CASE(documentedSplitOfARuleIntoOneRulePerPath)
+TEST_CASE(documentedTranslations)
 {
-    const Pattern oneRule = compiled({{"A", "a{n}b|a{n}c{n}", "n >= 2"}});
-    const Pattern onePerPath = compiled({{"A", "<A1>|<A2>"}, {"A1", "a{n}b", "n >= 2"}, {"A2", "a{n}c{n}", "n >= 2"}});
-    for (const std::string_view word : {"ab", "aab", "aaab", "aacc", "ac", "aaccc", ""}) {
-        expectTrue(oneRule.accepts(word) == onePerPath.accepts(word), "a rule and its split agree");
+    expectEqual(kernelTextOf({{"A", "a?"}}), "A = a|()\n");
+    expectEqual(kernelTextOf({{"A", "(ab)*"}}), "A = <A#1>\nA#1 = (ab){#1}\n");
+    expectEqual(kernelTextOf("(ab)*"), "<#1>\n#1 = (ab){#1}\n");
+    expectEqual(kernelTextOf({{"A", "[a-z]+"}}), "A = <A#1>\nA#1 = [a-z]{#1} where -#1 + 1 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{3}"}}), "A = <A#1>\nA#1 = a{#1} where -#1 + 3 <= 0 and #1 - 3 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{2,}"}}), "A = <A#1>\nA#1 = a{#1} where -#1 + 2 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{,4}"}}), "A = <A#1>\nA#1 = a{#1} where #1 - 4 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{2,4}"}}), "A = <A#1>\nA#1 = a{#1} where -#1 + 2 <= 0 and #1 - 4 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "(a{n}b){3}"}}), "A = a{n}ba{n}ba{n}b\n");
+    expectEqual(kernelTextOf({{"A", "(a{n}b){1,3}"}}), "A = a{n}b(a{n}b|())(a{n}b|())\n");
+    expectEqual(kernelTextOf({{"A", "a{n}b{2*n+1}"}}), "A = a{n}b{#1} where 2*n - #1 + 1 <= 0 and -2*n + #1 - 1 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{n}b{n,}"}}), "A = a{n}b{#1} where n - #1 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{n}b{,n}"}}), "A = a{n}b{#1} where -n + #1 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{n}b{n,m}c{m}"}}), "A = a{n}b{#1}c{m} where n - #1 <= 0 and -m + #1 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{n}b{m}", "n <= m"}}), "A = a{n}b{m} where n - m <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{n}b{m}", "n < m"}}), "A = a{n}b{m} where n - m + 1 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{n}b{m}", "n == m"}}), "A = a{n}b{m} where n - m <= 0 and -n + m <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{n}b{m}", "n != m"}}), "A = a{n}b{m} where n - m + 1 <= 0 or -n + m + 1 <= 0\n");
+    expectEqual(kernelTextOf({{"A", "a{n}", "n % 3 == 1"}}),
+        "A = a{n}(){#1}(){#2} where #1 - 1 <= 0 and -#1 + 1 <= 0 and n - #1 - 3*#2 <= 0 and -n + #1 + 3*#2 <= 0 and #1 - 2 <= 0\n");
+}
+
+// ─── docs/engine.md, section 3 ────────────────────────────────────────────────
+
+TEST_CASE(documentedRulesReadAsRegularExpressions)
+{
+    const std::pair<TestedRules, TestedRules> sameTexts[] = {
+        {{{"S", "<S>,x|x"}}, "x(,x)*"},
+        {{{"S", "x,<S>|x"}}, "(x,)*x"},
+        {{{"S", "<S><S><S>|x"}}, "x(xx)*"},
+        {{{"L", "<S>;"}, {"S", "<S>,<S>|x"}}, "x(,x)*;"},
+    };
+    for (const auto& [rules, regularExpression] : sameTexts) {
+        const Pattern pattern = compiled(rules);
+        const Pattern regularPattern = compiled(regularExpression);
+        for (const std::u32string& text : LanguageEnumeration::everyWordUpTo(U"x,;", 8)) {
+            expectTrue(pattern.accepts(text) == regularPattern.accepts(text), rules.rules.front().expression);
+        }
     }
-}
-
-TEST_CASE(documentedSpacesAreCharacters)
-{
-    expectAccepted({{"Line", "<Word>: <Word>"}, {"Word", "[a-z]+"}}, {"key: value"});
-    expectRefused({{"Line", "<Word>: <Word>"}, {"Word", "[a-z]+"}}, {"key:value", "key : value"});
 }
